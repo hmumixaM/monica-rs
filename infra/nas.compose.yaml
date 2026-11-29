@@ -111,7 +111,7 @@ services:
       - {type: bind, source: '${MONICA_RUST_DATA_ROOT}/snapshots/monica-next', target: /data/archive, read_only: true, bind: *existing}
       - {type: bind, source: '${MONICA_RUST_DATA_ROOT}/migration', target: /data/migration, read_only: true, bind: *existing}
     networks: [isolated, ingress]
-    mem_limit: 1g
+    mem_limit: 2g
     stop_grace_period: 120s
     restart: unless-stopped
     depends_on:
