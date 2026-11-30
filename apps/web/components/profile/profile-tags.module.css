@@ -3,6 +3,7 @@
   display: inline-flex; align-items: center; min-block-size: 30px; border-radius: var(--radius-chip); background: var(--color-tint);
   font-size: var(--text-sm);
   & a { padding: 3px 4px 3px 12px; color: var(--color-text); }
+  & a:only-child { padding-inline: 12px; }
   & a:hover { text-decoration: underline; text-underline-offset: 3px; }
   & button { display: inline-grid; place-items: center; inline-size: 24px; block-size: 24px; margin-inline-end: 3px; padding: 0;
     border: 0; border-radius: 50%; background: none; color: var(--color-text-faint); }

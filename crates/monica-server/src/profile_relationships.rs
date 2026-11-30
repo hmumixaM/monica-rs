@@ -18,6 +18,7 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/profiles/{id}/relationships",
             get(relationships).post(add_relationship),
         )
+        .route("/api/v1/profiles/{id}/wechat-notices", get(wechat_notices))
         .route("/api/v1/relationships", get(recent))
 }
 
@@ -176,6 +177,70 @@ async fn relationships(
         .bind(id).fetch_all(&s.pool).await?;
     rows.extend(memberships);
     Ok(Json(json!(rows)))
+}
+
+async fn wechat_notices(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(page): Query<Page>,
+) -> Result<Json<Value>> {
+    user(&s, &h).await?;
+    let value = sqlx::query_scalar(
+        r#"WITH accounts AS MATERIALIZED (
+    SELECT a.id,a.display_name,a.external_id
+    FROM crm.source_account_links l JOIN crm.source_accounts a ON a.id=l.account_id
+    WHERE l.profile_id=$1 AND a.provider='wechat' AND a.object_kind='person'
+), handles AS MATERIALIZED (
+    SELECT external_id FROM crm.profile_directory_accounts WHERE profile_id=$1 AND provider='wechat'
+    UNION SELECT external_id FROM accounts
+), names AS MATERIALIZED (
+    SELECT display_name AS label FROM accounts UNION SELECT external_id FROM accounts
+    UNION SELECT i.display_name FROM crm.identities i
+      WHERE i.profile_id=$1 AND i.provider='wechat' AND i.status NOT IN ('invalid','merged')
+    UNION SELECT f.value#>>'{}' FROM crm.source_fields f JOIN accounts a ON a.id=f.account_id
+      WHERE f.field_key IN ('wechat.nickname','wechat.remark')
+    UNION SELECT jsonb_array_elements_text(f.value) FROM crm.source_fields f JOIN accounts a ON a.id=f.account_id
+      WHERE f.field_key='wechat.historical_nicknames' AND jsonb_typeof(f.value)='array'
+    UNION SELECT regexp_replace(f.value#>>'{}','^[^｜]*｜','') FROM crm.source_fields f JOIN accounts a ON a.id=f.account_id
+      WHERE f.field_key='wechat.group_nicknames'
+), candidates AS MATERIALIZED (
+    SELECT n.* FROM crm.presented_wechat_notices n
+    WHERE n.actor_external_id IN (SELECT external_id FROM handles)
+       OR n.target_external_id IN (SELECT external_id FROM handles)
+       OR (n.actor_external_id IS NULL AND n.actor_name IN (SELECT label FROM names))
+       OR (n.target_external_id IS NULL AND n.target_name IN (SELECT label FROM names))
+       OR (n.conversation_type='group' AND n.conversation_profile_id=$1)
+), matched AS MATERIALIZED (
+    SELECT * FROM candidates n WHERE n.actor_profile_id=$1 OR n.target_profile_id=$1 OR
+      (n.conversation_type='group' AND n.conversation_profile_id=$1)
+), stats AS (
+    SELECT kind, count(*) AS total,
+      count(*) FILTER (WHERE actor_profile_id=$1) AS outgoing,
+      count(*) FILTER (WHERE target_profile_id=$1) AS incoming
+    FROM matched GROUP BY kind
+), page AS (
+    SELECT * FROM matched ORDER BY occurred_at DESC,message_id,kind,actor_name,target_name,
+      actor_external_id,target_external_id LIMIT $2 OFFSET $3
+)
+SELECT jsonb_build_object(
+  'stats',coalesce((SELECT jsonb_agg(to_jsonb(stats) ORDER BY kind) FROM stats),'[]'::jsonb),
+  'rows',coalesce((SELECT jsonb_agg(jsonb_build_object(
+    'kind',n.kind,'occurred_at',n.occurred_at,'conversation_id',n.conversation_id,
+    'message_id',n.message_id,'conversation_name',n.conversation_name,'conversation_type',n.conversation_type,
+    'actor_profile_id',a.id,'actor_name',coalesce(a.display_name,n.actor_name),
+    'target_profile_id',b.id,'target_name',coalesce(b.display_name,n.target_name)
+  ) ORDER BY n.occurred_at DESC,n.message_id,n.kind,n.actor_name,n.target_name,n.actor_external_id,n.target_external_id)
+  FROM page n LEFT JOIN crm.profiles a ON a.id=n.actor_profile_id
+  LEFT JOIN crm.profiles b ON b.id=n.target_profile_id),'[]'::jsonb)
+)"#,
+    )
+    .bind(id)
+    .bind(page.limit.unwrap_or(25).clamp(1, 100))
+    .bind(page.offset.unwrap_or_default().max(0))
+    .fetch_one(&s.pool)
+    .await?;
+    Ok(Json(value))
 }
 
 async fn recent(

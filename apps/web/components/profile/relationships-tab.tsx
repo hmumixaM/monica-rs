@@ -12,6 +12,7 @@ import { Avatar, EmptyState, Panel } from "../ui/primitives";
 import { groupRelationships, relationshipLabel } from "./fields";
 import styles from "./profile.module.css";
 import type { Relationship } from "./types";
+import { WeChatNoticeStats } from "./wechat-notices";
 
 const DIRECTION: Record<string, string> = { both: "双向关系", incoming: "对方 → 本人", outgoing: "本人 → 对方" };
 
@@ -21,6 +22,7 @@ export function RelationshipsTab({ profileId }: { profileId: string }) {
   const grouped = groupRelationships(relationships.data ?? []);
   const refresh = () => void client.invalidateQueries({ queryKey: queryKeys.profileTab(profileId, "relationships") });
   return <div className={styles.relationshipsTab}>
+    <WeChatNoticeStats key={profileId} profileId={profileId} />
     <MomentsCircle profileId={profileId} />
     <Panel className={styles.tabPanel}>
       <header className={styles.tabHeader}>

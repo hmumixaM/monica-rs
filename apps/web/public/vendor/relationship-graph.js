@@ -561,6 +561,7 @@ window.initMonicaGraph = () => {
           inward: hasDirectionalFacts ? node.in.map(integer) : [0, 0, 0, 0],
           hasDirectionalFacts,
           hasDirect: false,
+          invites: [],
         };
       });
       const edges = payload.edges.map(edge => {
@@ -599,6 +600,11 @@ window.initMonicaGraph = () => {
         if (edge.direct > 0) {
           nodes[edge.a].hasDirect = true;
           nodes[edge.b].hasDirect = true;
+        }
+        if (Array.isArray(edge.wechat_invitations)) {
+          const [ab, ba] = edge.wechat_invitations.map(integer);
+          nodes[edge.a].invites.push({ peer: edge.b, outgoing: ab, incoming: ba });
+          nodes[edge.b].invites.push({ peer: edge.a, outgoing: ba, incoming: ab });
         }
         const photos = integer(edge.photos ?? 0);
         nodes[edge.a].photos = (nodes[edge.a].photos || 0) + photos;
@@ -801,6 +807,19 @@ window.initMonicaGraph = () => {
         ['最近互动', node.last || '未知'],
       ].forEach(([label, value]) => rows.append(element('dt', label), element('dd', value)));
       details.replaceChildren(heading, meta, rows);
+      if (node.invites.length) {
+        details.append(element('h4', '微信群邀请与群码'));
+        const peers = element('ul');
+        node.invites.slice().sort((a, b) => b.outgoing + b.incoming - a.outgoing - a.incoming).slice(0, 8).forEach(invite => {
+          const peer = graph.nodes[invite.peer];
+          const directions = [
+            invite.outgoing && `发起 ${formatNumber(invite.outgoing)} 次`,
+            invite.incoming && `收到 ${formatNumber(invite.incoming)} 次`,
+          ].filter(Boolean).join(' · ');
+          peers.append(element('li', `${nodeLabel(peer)} · ${directions}`));
+        });
+        details.append(peers);
+      }
       if (node.known && node.hash) {
         const link = element('a', `打开 ${nodeLabel(node)} 的资料`, 'graph-open');
         link.href = root.dataset.contactUrlTemplate.replace('__CONTACT_HASH__', encodeURIComponent(String(node.hash)));

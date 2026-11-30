@@ -80,6 +80,8 @@ struct Pair {
     co: i64,
     last: Option<String>,
     relationships: Vec<String>,
+    invitation_ab: i64,
+    invitation_ba: i64,
 }
 fn ordered(a: Uuid, b: Uuid) -> (Uuid, Uuid) {
     if a < b { (a, b) } else { (b, a) }
@@ -157,6 +159,33 @@ async fn projection(pool: &PgPool, limit: i64, focus: Option<Uuid>) -> Result<Va
         e.direct += 1;
         e.relationships.push(name);
     }
+    let invites: Vec<(Uuid, Uuid, i64, String)> = sqlx::query_as(
+        r#"WITH invites AS MATERIALIZED (
+ SELECT actor_profile_id AS a,target_profile_id AS b,occurred_at
+ FROM crm.presented_wechat_notices WHERE kind IN ('invite','qr')
+)
+SELECT a,b,count(*),max(occurred_at)::date::text FROM invites
+JOIN crm.directory_profiles actor ON actor.id=a
+JOIN crm.directory_profiles target ON target.id=b
+WHERE a<>b AND ($1::uuid IS NULL OR a=$1 OR b=$1)
+GROUP BY a,b ORDER BY count(*) DESC,a,b LIMIT $2"#,
+    )
+    .bind(focus)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    for (actor, target, count, last) in invites {
+        ids.extend([actor, target]);
+        let pair = ordered(actor, target);
+        let edge = pairs.entry(pair).or_default();
+        if actor == pair.0 {
+            edge.invitation_ab = count;
+        } else {
+            edge.invitation_ba = count;
+        }
+        edge.direct += 1;
+        edge.last = edge.last.take().max(Some(last));
+    }
     let audience:Vec<(Uuid,Uuid)>=sqlx::query_as("SELECT DISTINCT p.profile_id,coalesce(s.author_profile_id,l.profile_id,i.profile_id) FROM crm.social_interactions s JOIN crm.timeline_events p ON p.id=s.post_id LEFT JOIN crm.source_account_links l ON l.account_id=s.author_account_id LEFT JOIN crm.identities i ON i.provider='wechat' AND i.external_id=s.author_external_id AND i.status NOT IN ('invalid','merged') JOIN crm.directory_profiles author ON author.id=coalesce(s.author_profile_id,l.profile_id,i.profile_id) AND author.archived_at IS NULL AND author.profile_type='person' WHERE s.provider IN ('wechat','instagram') AND NOT s.is_deleted AND p.profile_id=ANY($1) AND p.profile_id<>author.id").bind(ids.iter().copied().collect::<Vec<_>>()).fetch_all(pool).await?;
     let mut audiences: BTreeMap<Uuid, BTreeSet<Uuid>> = BTreeMap::new();
     for (owner, author) in audience {
@@ -203,6 +232,9 @@ async fn projection(pool: &PgPool, limit: i64, focus: Option<Uuid>) -> Result<Va
         let mut edge = json!({"a":a,"b":b,"ab":e.ab,"ba":e.ba,"group":e.group,"direct":e.direct,"co":e.co,"w":e.direct,"combined":e.direct+e.group,"group_weight":e.group,"reciprocity":i32::from(e.ab.iter().any(|n|*n>0)&&e.ba.iter().any(|n|*n>0))});
         if let Some(last) = &e.last {
             edge["last"] = json!(last);
+        }
+        if e.invitation_ab > 0 || e.invitation_ba > 0 {
+            edge["wechat_invitations"] = json!([e.invitation_ab, e.invitation_ba]);
         }
         if !e.relationships.is_empty() {
             edge["relationship_types"] = json!(e.relationships);
