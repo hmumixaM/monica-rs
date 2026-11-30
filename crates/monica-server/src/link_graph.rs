@@ -159,31 +159,28 @@ async fn projection(pool: &PgPool, limit: i64, focus: Option<Uuid>) -> Result<Va
         e.direct += 1;
         e.relationships.push(name);
     }
-    let invites: Vec<(Uuid, Uuid, i64, String)> = sqlx::query_as(
+    let invites: Vec<(Uuid, Uuid, i64, i64, String)> = sqlx::query_as(
         r#"WITH invites AS MATERIALIZED (
  SELECT actor_profile_id AS a,target_profile_id AS b,occurred_at
  FROM crm.presented_wechat_notices WHERE kind IN ('invite','qr')
 )
-SELECT a,b,count(*),max(occurred_at)::date::text FROM invites
+SELECT least(a,b),greatest(a,b),count(*) FILTER(WHERE a<b),count(*) FILTER(WHERE a>b),
+ max(occurred_at)::date::text FROM invites
 JOIN crm.directory_profiles actor ON actor.id=a
 JOIN crm.directory_profiles target ON target.id=b
 WHERE a<>b AND ($1::uuid IS NULL OR a=$1 OR b=$1)
-GROUP BY a,b ORDER BY count(*) DESC,a,b LIMIT $2"#,
+GROUP BY least(a,b),greatest(a,b) ORDER BY count(*) DESC,least(a,b),greatest(a,b) LIMIT $2"#,
     )
     .bind(focus)
     .bind(limit)
     .fetch_all(pool)
     .await?;
-    for (actor, target, count, last) in invites {
-        ids.extend([actor, target]);
-        let pair = ordered(actor, target);
-        let edge = pairs.entry(pair).or_default();
-        if actor == pair.0 {
-            edge.invitation_ab = count;
-        } else {
-            edge.invitation_ba = count;
-        }
-        edge.direct += 1;
+    for (a, b, ab, ba, last) in invites {
+        ids.extend([a, b]);
+        let edge = pairs.entry((a, b)).or_default();
+        edge.invitation_ab = ab;
+        edge.invitation_ba = ba;
+        edge.direct += i64::from(ab > 0) + i64::from(ba > 0);
         edge.last = edge.last.take().max(Some(last));
     }
     let audience:Vec<(Uuid,Uuid)>=sqlx::query_as("SELECT DISTINCT p.profile_id,coalesce(s.author_profile_id,l.profile_id,i.profile_id) FROM crm.social_interactions s JOIN crm.timeline_events p ON p.id=s.post_id LEFT JOIN crm.source_account_links l ON l.account_id=s.author_account_id LEFT JOIN crm.identities i ON i.provider='wechat' AND i.external_id=s.author_external_id AND i.status NOT IN ('invalid','merged') JOIN crm.directory_profiles author ON author.id=coalesce(s.author_profile_id,l.profile_id,i.profile_id) AND author.archived_at IS NULL AND author.profile_type='person' WHERE s.provider IN ('wechat','instagram') AND NOT s.is_deleted AND p.profile_id=ANY($1) AND p.profile_id<>author.id").bind(ids.iter().copied().collect::<Vec<_>>()).fetch_all(pool).await?;

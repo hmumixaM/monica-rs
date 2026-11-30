@@ -195,21 +195,16 @@ async fn wechat_notices(
     SELECT external_id FROM crm.profile_directory_accounts WHERE profile_id=$1 AND provider='wechat'
     UNION SELECT external_id FROM accounts
 ), names AS MATERIALIZED (
-    SELECT display_name AS label FROM accounts UNION SELECT external_id FROM accounts
-    UNION SELECT i.display_name FROM crm.identities i
+    SELECT btrim(display_name) AS label FROM accounts UNION SELECT btrim(external_id) FROM accounts
+    UNION SELECT btrim(i.display_name) FROM crm.identities i
       WHERE i.profile_id=$1 AND i.provider='wechat' AND i.status NOT IN ('invalid','merged')
-    UNION SELECT f.value#>>'{}' FROM crm.source_fields f JOIN accounts a ON a.id=f.account_id
-      WHERE f.field_key IN ('wechat.nickname','wechat.remark')
-    UNION SELECT jsonb_array_elements_text(f.value) FROM crm.source_fields f JOIN accounts a ON a.id=f.account_id
-      WHERE f.field_key='wechat.historical_nicknames' AND jsonb_typeof(f.value)='array'
-    UNION SELECT regexp_replace(f.value#>>'{}','^[^｜]*｜','') FROM crm.source_fields f JOIN accounts a ON a.id=f.account_id
-      WHERE f.field_key='wechat.group_nicknames'
+    UNION SELECT n.label FROM crm.wechat_notice_aliases n JOIN accounts a ON a.id=n.account_id
 ), candidates AS MATERIALIZED (
     SELECT n.* FROM crm.presented_wechat_notices n
     WHERE n.actor_external_id IN (SELECT external_id FROM handles)
        OR n.target_external_id IN (SELECT external_id FROM handles)
-       OR (n.actor_external_id IS NULL AND n.actor_name IN (SELECT label FROM names))
-       OR (n.target_external_id IS NULL AND n.target_name IN (SELECT label FROM names))
+       OR (n.actor_external_id IS NULL AND btrim(n.actor_name) IN (SELECT label FROM names))
+       OR (n.target_external_id IS NULL AND btrim(n.target_name) IN (SELECT label FROM names))
        OR (n.conversation_type='group' AND n.conversation_profile_id=$1)
 ), matched AS MATERIALIZED (
     SELECT * FROM candidates n WHERE n.actor_profile_id=$1 OR n.target_profile_id=$1 OR
