@@ -46,7 +46,13 @@ async fn graph(
 }
 async fn graph_value(s: &AppState, q: Filter) -> Result<Value> {
     if q.format.as_deref() == Some("monica") {
-        return projection(&s.pool, q.limit.unwrap_or(900).clamp(50, 2000), q.focus).await;
+        return projection(
+            &s.pool,
+            q.limit.unwrap_or(900).clamp(50, 2000),
+            q.focus,
+            true,
+        )
+        .await;
     }
     let edges:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'from_profile_id',a.id,'to_profile_id',b.id,'from_display_name',a.display_name,'to_display_name',b.display_name,'from_profile_type',a.profile_type,'to_profile_type',b.profile_type,'relationship_type',e.relationship_type,'source_type',e.source_type,'confidence',e.confidence,'note',e.note,'created_at',e.created_at) FROM crm.directory_relationship_edges e JOIN crm.directory_profiles a ON a.id=e.from_profile_id JOIN crm.directory_profiles b ON b.id=e.to_profile_id WHERE ($1::text IS NULL OR e.source_type=$1) AND ($2::text IS NULL OR e.relationship_type=$2) AND ($3<=0 OR coalesce(e.confidence,0)>=$3) ORDER BY coalesce(e.confidence,0) DESC,e.created_at DESC,e.id DESC LIMIT $4").bind(&q.source_type).bind(&q.relationship_type).bind(q.min_confidence.unwrap_or(0.0).min(1.0)).bind(q.limit.unwrap_or(900).clamp(50,5000)).fetch_all(&s.pool).await?;
     let mut nodes = Vec::<Value>::new();
@@ -86,7 +92,12 @@ struct Pair {
 fn ordered(a: Uuid, b: Uuid) -> (Uuid, Uuid) {
     if a < b { (a, b) } else { (b, a) }
 }
-async fn projection(pool: &PgPool, limit: i64, focus: Option<Uuid>) -> Result<Value> {
+async fn projection(
+    pool: &PgPool,
+    limit: i64,
+    focus: Option<Uuid>,
+    include_invitations: bool,
+) -> Result<Value> {
     let mut pairs: BTreeMap<(Uuid, Uuid), Pair> = BTreeMap::new();
     let mut ids = BTreeSet::new();
     let rows=sqlx::query(r#"WITH resolved AS (
@@ -159,10 +170,12 @@ async fn projection(pool: &PgPool, limit: i64, focus: Option<Uuid>) -> Result<Va
         e.direct += 1;
         e.relationships.push(name);
     }
-    let invites: Vec<(Uuid, Uuid, i64, i64, String)> = sqlx::query_as(
-        r#"WITH invites AS MATERIALIZED (
+    if include_invitations {
+        let invites: Vec<(Uuid, Uuid, i64, i64, String)> = sqlx::query_as(
+            r#"WITH invites AS MATERIALIZED (
  SELECT actor_profile_id AS a,target_profile_id AS b,occurred_at
  FROM crm.presented_wechat_notices WHERE kind IN ('invite','qr')
+ AND ($1::uuid IS NULL OR message_id IN (SELECT crm.wechat_notice_candidate_messages($1)))
 )
 SELECT least(a,b),greatest(a,b),count(*) FILTER(WHERE a<b),count(*) FILTER(WHERE a>b),
  max(occurred_at)::date::text FROM invites
@@ -170,18 +183,19 @@ JOIN crm.directory_profiles actor ON actor.id=a
 JOIN crm.directory_profiles target ON target.id=b
 WHERE a<>b AND ($1::uuid IS NULL OR a=$1 OR b=$1)
 GROUP BY least(a,b),greatest(a,b) ORDER BY count(*) DESC,least(a,b),greatest(a,b) LIMIT $2"#,
-    )
-    .bind(focus)
-    .bind(limit)
-    .fetch_all(pool)
-    .await?;
-    for (a, b, ab, ba, last) in invites {
-        ids.extend([a, b]);
-        let edge = pairs.entry((a, b)).or_default();
-        edge.invitation_ab = ab;
-        edge.invitation_ba = ba;
-        edge.direct += i64::from(ab > 0) + i64::from(ba > 0);
-        edge.last = edge.last.take().max(Some(last));
+        )
+        .bind(focus)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
+        for (a, b, ab, ba, last) in invites {
+            ids.extend([a, b]);
+            let edge = pairs.entry((a, b)).or_default();
+            edge.invitation_ab = ab;
+            edge.invitation_ba = ba;
+            edge.direct += i64::from(ab > 0) + i64::from(ba > 0);
+            edge.last = edge.last.take().max(Some(last));
+        }
     }
     let audience:Vec<(Uuid,Uuid)>=sqlx::query_as("SELECT DISTINCT p.profile_id,coalesce(s.author_profile_id,l.profile_id,i.profile_id) FROM crm.social_interactions s JOIN crm.timeline_events p ON p.id=s.post_id LEFT JOIN crm.source_account_links l ON l.account_id=s.author_account_id LEFT JOIN crm.identities i ON i.provider='wechat' AND i.external_id=s.author_external_id AND i.status NOT IN ('invalid','merged') JOIN crm.directory_profiles author ON author.id=coalesce(s.author_profile_id,l.profile_id,i.profile_id) AND author.archived_at IS NULL AND author.profile_type='person' WHERE s.provider IN ('wechat','instagram') AND NOT s.is_deleted AND p.profile_id=ANY($1) AND p.profile_id<>author.id").bind(ids.iter().copied().collect::<Vec<_>>()).fetch_all(pool).await?;
     let mut audiences: BTreeMap<Uuid, BTreeSet<Uuid>> = BTreeMap::new();
@@ -314,7 +328,7 @@ async fn circle(
             ));
         }
     }
-    let graph = projection(&s.pool, 2000, Some(id)).await?;
+    let graph = projection(&s.pool, 2000, Some(id), false).await?;
     let nodes = graph["nodes"].as_array().unwrap();
     let center = nodes.iter().position(|n| n["profile_id"] == id.to_string());
     let mut neighbors = vec![];

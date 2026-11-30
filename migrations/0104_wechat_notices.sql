@@ -319,6 +319,32 @@ CREATE VIEW crm.presented_wechat_notices AS
  JOIN crm.conversations c ON c.id=m.conversation_id
  LEFT JOIN crm.profiles g ON g.id=c.profile_id;
 
+-- Scope focused reads before resolving either end of a notice. A notice
+-- with multiple invitees may return more candidates here than finally match.
+CREATE FUNCTION crm.wechat_notice_candidate_messages(profile uuid)
+RETURNS SETOF uuid LANGUAGE sql STABLE AS $$
+WITH accounts AS MATERIALIZED (
+    SELECT a.id,a.display_name,a.external_id
+    FROM crm.source_account_links l JOIN crm.source_accounts a ON a.id=l.account_id
+    WHERE l.profile_id=profile AND a.provider='wechat' AND a.object_kind='person'
+), handles AS MATERIALIZED (
+    SELECT external_id FROM crm.profile_directory_accounts WHERE profile_id=profile AND provider='wechat'
+    UNION SELECT external_id FROM accounts
+), names AS MATERIALIZED (
+    SELECT btrim(display_name) AS label FROM accounts UNION SELECT btrim(external_id) FROM accounts
+    UNION SELECT btrim(i.display_name) FROM crm.identities i
+      WHERE i.profile_id=profile AND i.provider='wechat' AND i.status NOT IN ('invalid','merged')
+    UNION SELECT n.label FROM crm.wechat_notice_aliases n JOIN accounts a ON a.id=n.account_id
+)
+ SELECT DISTINCT n.message_id FROM crm.wechat_notices n
+ JOIN crm.message_search m ON m.message_id=n.message_id JOIN crm.conversations c ON c.id=m.conversation_id
+ WHERE n.actor_external_id IN (SELECT external_id FROM handles)
+    OR n.target_external_id IN (SELECT external_id FROM handles)
+    OR (n.actor_external_id IS NULL AND btrim(n.actor_name) IN (SELECT label FROM names))
+    OR (n.target_external_id IS NULL AND btrim(n.target_name) IN (SELECT label FROM names))
+    OR (c.conversation_type='group' AND c.profile_id=profile)
+$$;
+
 CREATE TRIGGER wechat_notice_cache_i AFTER INSERT ON crm.wechat_notices REFERENCING NEW TABLE AS added
  FOR EACH STATEMENT EXECUTE FUNCTION crm.queue_cache_invalidations('SELECT ''graph'' domain,message_id subject FROM changed');
 CREATE TRIGGER wechat_notice_cache_d AFTER DELETE ON crm.wechat_notices REFERENCING OLD TABLE AS removed

@@ -187,25 +187,9 @@ async fn wechat_notices(
 ) -> Result<Json<Value>> {
     user(&s, &h).await?;
     let value = sqlx::query_scalar(
-        r#"WITH accounts AS MATERIALIZED (
-    SELECT a.id,a.display_name,a.external_id
-    FROM crm.source_account_links l JOIN crm.source_accounts a ON a.id=l.account_id
-    WHERE l.profile_id=$1 AND a.provider='wechat' AND a.object_kind='person'
-), handles AS MATERIALIZED (
-    SELECT external_id FROM crm.profile_directory_accounts WHERE profile_id=$1 AND provider='wechat'
-    UNION SELECT external_id FROM accounts
-), names AS MATERIALIZED (
-    SELECT btrim(display_name) AS label FROM accounts UNION SELECT btrim(external_id) FROM accounts
-    UNION SELECT btrim(i.display_name) FROM crm.identities i
-      WHERE i.profile_id=$1 AND i.provider='wechat' AND i.status NOT IN ('invalid','merged')
-    UNION SELECT n.label FROM crm.wechat_notice_aliases n JOIN accounts a ON a.id=n.account_id
-), candidates AS MATERIALIZED (
+        r#"WITH candidates AS MATERIALIZED (
     SELECT n.* FROM crm.presented_wechat_notices n
-    WHERE n.actor_external_id IN (SELECT external_id FROM handles)
-       OR n.target_external_id IN (SELECT external_id FROM handles)
-       OR (n.actor_external_id IS NULL AND btrim(n.actor_name) IN (SELECT label FROM names))
-       OR (n.target_external_id IS NULL AND btrim(n.target_name) IN (SELECT label FROM names))
-       OR (n.conversation_type='group' AND n.conversation_profile_id=$1)
+    WHERE n.message_id IN (SELECT crm.wechat_notice_candidate_messages($1))
 ), matched AS MATERIALIZED (
     SELECT * FROM candidates n WHERE n.actor_profile_id=$1 OR n.target_profile_id=$1 OR
       (n.conversation_type='group' AND n.conversation_profile_id=$1)
