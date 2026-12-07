@@ -4,7 +4,7 @@ use axum::{
     extract::{Path, Query, State},
     routing::get,
 };
-use monica_core::pages::{Coordinates, coordinates, text};
+use monica_core::pages::{Coordinates, coordinates, post_coordinate_format, text};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,6 +69,15 @@ fn matches_point(point: &Coordinates, query: &str, radius: Option<Radius>) -> bo
     (query.is_empty() || point.label.to_lowercase().contains(query))
         && radius.is_none_or(|r| r.distance_to(point.latitude, point.longitude).is_some())
 }
+
+fn post_coordinates(row: &Value) -> Option<Coordinates> {
+    let format = post_coordinate_format(
+        row["coordinate_format"].as_str(),
+        row["has_wechat_xml"] == true,
+    );
+    coordinates(&row["location"], format)
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/metrics/locations", get(atlas))
@@ -116,9 +125,29 @@ pub(super) async fn build(
     let mut years = Vec::<i32>::new();
     if kind != "profile" {
         years=sqlx::query_scalar("SELECT DISTINCT extract(year from occurred_at)::int AS year_value FROM crm.page_posts WHERE occurred_at IS NOT NULL AND location IS NOT NULL AND location<>'null'::jsonb AND ($1::text IS NULL OR provider=$1) AND($2::uuid IS NULL OR profile_id=$2) ORDER BY year_value DESC").bind(&q.provider).bind(id).fetch_all(&mut **tx).await?;
-        let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'profile_id',p.id,'name',p.display_name,'provider',e.provider,'at',e.occurred_at,'text',left(e.text,240),'location',e.location,'coordinate_format',e.coordinate_format) FROM crm.page_posts e JOIN crm.directory_profiles p ON p.id=e.profile_id AND p.archived_at IS NULL AND p.profile_type='person' WHERE e.location IS NOT NULL AND e.location<>'null'::jsonb AND($1::text IS NULL OR e.provider=$1) AND($2::int IS NULL OR(e.occurred_at>=make_date($2,1,1)::timestamptz AND e.occurred_at<make_date($2+1,1,1)::timestamptz)) AND($3::uuid IS NULL OR e.profile_id=$3) ORDER BY e.occurred_at DESC NULLS LAST,e.id DESC").bind(&q.provider).bind(q.year).bind(id).fetch_all(&mut **tx).await?;
+        let rows: Vec<Value> = sqlx::query_scalar(
+            "SELECT jsonb_build_object('id',e.id,'profile_id',p.id,'name',p.display_name,
+                'provider',e.provider,'at',e.occurred_at,'text',left(e.text,240),
+                'location',e.location,'coordinate_format',e.coordinate_format,
+                'has_wechat_xml',jsonb_typeof(t.content->'raw_xml_sha256')='string'
+                    AND t.content->>'raw_xml_sha256'<>'')
+             FROM crm.page_posts e
+             JOIN crm.directory_profiles p ON p.id=e.profile_id AND p.archived_at IS NULL AND p.profile_type='person'
+             LEFT JOIN crm.timeline_events t ON t.id=e.id AND e.provider='wechat' AND e.coordinate_format IS NULL
+             WHERE e.location IS NOT NULL AND e.location<>'null'::jsonb
+                AND ($1::text IS NULL OR e.provider=$1)
+                AND ($2::int IS NULL OR (e.occurred_at>=make_date($2,1,1)::timestamptz
+                    AND e.occurred_at<make_date($2+1,1,1)::timestamptz))
+                AND ($3::uuid IS NULL OR e.profile_id=$3)
+             ORDER BY e.occurred_at DESC NULLS LAST,e.id DESC",
+        )
+        .bind(&q.provider)
+        .bind(q.year)
+        .bind(id)
+        .fetch_all(&mut **tx)
+        .await?;
         for r in rows {
-            if let Some(point) = coordinates(&r["location"], r["coordinate_format"].as_str()) {
+            if let Some(point) = post_coordinates(&r) {
                 let pid = r["profile_id"].as_str().unwrap().to_owned();
                 entries.push(Entry {
                     point,
@@ -417,14 +446,22 @@ async fn profile_summary(
             json!({"profile_id":id,"total_posts_with_location":0,"place_count":0,"points":[],"field_sources":[]}),
         );
     }
-    let mut rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'provider',provider,'at',occurred_at,'location',location,'coordinate_format',coordinate_format,'text',left(text,120)) FROM crm.page_posts WHERE profile_id=$1 AND location IS NOT NULL AND location<>'null'::jsonb ORDER BY occurred_at DESC NULLS LAST,id DESC LIMIT 50000")
-        .bind(id).fetch_all(&mut **tx).await?;
+    let mut rows: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',e.id,'provider',e.provider,'at',e.occurred_at,
+            'location',e.location,'coordinate_format',e.coordinate_format,'text',left(e.text,120),
+            'has_wechat_xml',jsonb_typeof(t.content->'raw_xml_sha256')='string'
+                AND t.content->>'raw_xml_sha256'<>'')
+         FROM crm.page_posts e
+         LEFT JOIN crm.timeline_events t ON t.id=e.id AND e.provider='wechat' AND e.coordinate_format IS NULL
+         WHERE e.profile_id=$1 AND e.location IS NOT NULL AND e.location<>'null'::jsonb
+         ORDER BY e.occurred_at DESC NULLS LAST,e.id DESC LIMIT 50000",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await?;
     let fields: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('field_key',c.field_key,'value',r.value,'source_type',r.source_type,'updated_at',r.observed_at) FROM crm.field_current c JOIN crm.field_revisions r ON r.id=c.revision_id WHERE c.profile_id=$1 AND(c.field_key ILIKE '%address%' OR c.field_key ILIKE '%location%') ORDER BY r.observed_at DESC,c.field_key")
         .bind(id).fetch_all(&mut **tx).await?;
-    if !rows
-        .iter()
-        .any(|row| coordinates(&row["location"], row["coordinate_format"].as_str()).is_some())
-    {
+    if !rows.iter().any(|row| post_coordinates(row).is_some()) {
         for field in &fields {
             let value = &field["value"];
             let candidates: Vec<&Value> = if let Some(items) = value.as_array() {
@@ -452,7 +489,7 @@ async fn profile_summary(
     let radius = q.radius()?;
     let query = q.query.as_deref().unwrap_or_default().to_lowercase();
     for row in rows {
-        let Some(point) = coordinates(&row["location"], row["coordinate_format"].as_str()) else {
+        let Some(point) = post_coordinates(&row) else {
             continue;
         };
         if !matches_point(&point, &query, radius) {
