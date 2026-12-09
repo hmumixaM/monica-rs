@@ -2,7 +2,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUp, Brain, Check, ChevronRight, CircleAlert, Download, Ellipsis, MessageSquarePlus, Search, Sparkles, Square, Trash2, Upload, X } from "lucide-react";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { useSearchParams } from "@/router/navigation";
 import {
@@ -192,7 +192,8 @@ export function AskView() {
   const pending = useRef<{ id: string; question: string; request: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  const end = useRef<HTMLDivElement>(null);
+  const transcriptViewport = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
   const state = useConversation(id);
   const running = state.run?.status === "queued" || state.run?.status === "running";
   const transcript = useMemo(() => turns(state.run?.draft ? [...state.messages, state.run.draft] : state.messages),
@@ -205,6 +206,7 @@ export function AskView() {
   function open(session?: Conversation) {
     const id = session?.id ?? "";
     pending.current = null;
+    followLatest.current = true;
     selectConversation(id);
     setId(id);
     setPeople(session?.people ?? []);
@@ -242,7 +244,13 @@ export function AskView() {
     const interval = setInterval(refreshSessions, 3500);
     return () => { controller.abort(); clearInterval(interval); };
   }, [ready, id, running]);
-  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [state.messages, state.run?.draft, state.run?.progress]);
+  function scrollToLatest() {
+    const viewport = transcriptViewport.current;
+    if (viewport) viewport.scrollTop = viewport.scrollHeight;
+  }
+  useLayoutEffect(() => {
+    if (followLatest.current) scrollToLatest();
+  }, [id, transcript, running, state.run?.progress, state.edits, failure, state.failure, state.run?.error]);
 
   async function choosePeople(next: PickedPerson[]) {
     setPeople(next);
@@ -314,6 +322,8 @@ export function AskView() {
   async function ask() {
     const value = question.trim();
     if (!value || busy) return;
+    followLatest.current = true;
+    scrollToLatest();
     setFailure("");
     setSubmitting(true);
     try {
@@ -376,7 +386,10 @@ export function AskView() {
           }} />
         </header>
 
-        <div className={styles.transcript} aria-live="polite">
+        <div ref={transcriptViewport} className={styles.transcript} aria-live="polite" onScroll={({ currentTarget }) => {
+          const { scrollHeight, clientHeight, scrollTop } = currentTarget;
+          followLatest.current = scrollHeight - clientHeight - scrollTop <= 2;
+        }}>
           {id && !state.loaded && !state.failure && <p className={styles.status} role="status"><span aria-hidden="true" />正在加载会话…</p>}
           {!transcript.length && (!id || state.loaded) && <div className={styles.welcome}>
             <Sparkles size={22} aria-hidden="true" />
@@ -402,7 +415,6 @@ export function AskView() {
             </article>;
           })}
           {(failure || state.failure || state.run?.error) && <Failure>{failure || state.failure || state.run?.error}</Failure>}
-          <div ref={end} />
         </div>
 
         <form className={styles.composer} onSubmit={(event) => { event.preventDefault(); void ask(); }}>
