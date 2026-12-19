@@ -393,6 +393,28 @@ async fn instagram_posts_and_linkedin_mutuals_join_the_relationship_graph(pool: 
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn archived_wechat_invites_tolerate_duplicate_xml_fields(pool: sqlx::PgPool) {
+    let body = r#"<sysmsg><sysmsgtemplate><content_template>
+        <template>$names$ joined the group chat.</template><template>duplicate</template>
+        <link_list><link name="names"><memberlist>
+        <member><username>one</username><username>duplicate</username>
+        <nickname>A</nickname><nickname>duplicate</nickname></member>
+        <member><username>two</username><nickname>B</nickname></member>
+        </memberlist></link></link_list></content_template></sysmsgtemplate></sysmsg>"#;
+    let people: Vec<(String, String)> = sqlx::query_as(
+        "SELECT actor_external_id, actor_name FROM crm.parse_wechat_notice($1, 'owner') ORDER BY 1",
+    )
+    .bind(body)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        people,
+        vec![("one".into(), "A".into()), ("two".into(), "B".into())]
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn archived_wechat_invites_use_stable_people_and_keep_the_message(pool: sqlx::PgPool) {
     let (state, user, inviter, _root) = super::tests::fixture(&pool).await;
     let invitee = Uuid::new_v4();

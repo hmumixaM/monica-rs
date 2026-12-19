@@ -18,12 +18,14 @@ BEGIN
    -- Chatlog may prepend a sender and occasionally contains invalid XML.
    IF NOT xml_is_well_formed_document(raw) THEN RETURN; END IF;
    doc := xmlparse(document raw);
+   -- A historical message may contain duplicate scalar elements. Read only
+   -- the first value per member without dropping any members from the list.
    SELECT x.template INTO template FROM XMLTABLE('/sysmsg/sysmsgtemplate/content_template'
-     PASSING doc COLUMNS template text PATH 'template') x;
+     PASSING doc COLUMNS template text PATH 'template[1]') x;
    IF template IS NULL THEN
      -- The older “undo invite” class stores stable invitee IDs under its link.
      SELECT x.description INTO template FROM XMLTABLE('/sysmsg/delchatroommember[link/scene="invite"]'
-       PASSING doc COLUMNS description text PATH 'plain') x;
+       PASSING doc COLUMNS description text PATH 'plain[1]') x;
      IF template ~ '^(你邀请|You invited )' THEN
        match := regexp_match(template,'^(?:你邀请|You invited )"([^"]+)"');
        RETURN QUERY SELECT 'invite'::text,owner_id,NULL::text,nullif(btrim(x.external_id),''),
@@ -35,7 +37,7 @@ BEGIN
      END IF;
      body := coalesce(template,(
        SELECT x.description FROM XMLTABLE('/sysmsg/revokemsg'
-         PASSING doc COLUMNS description text PATH 'replacemsg') x LIMIT 1
+         PASSING doc COLUMNS description text PATH 'replacemsg[1]') x LIMIT 1
      ));
    ELSE
      CASE
@@ -58,14 +60,14 @@ BEGIN
      IF kind='join' THEN
        RETURN QUERY SELECT kind,nullif(btrim(x.external_id),''),nullif(btrim(x.nickname),''),NULL::text,NULL::text
        FROM XMLTABLE('/sysmsg/sysmsgtemplate/content_template/link_list/link[@name="names"]/memberlist/member'
-         PASSING doc COLUMNS external_id text PATH 'username', nickname text PATH 'nickname') x
+         PASSING doc COLUMNS external_id text PATH 'username[1]', nickname text PATH 'nickname[1]') x
        WHERE nullif(btrim(x.external_id),'') IS NOT NULL OR nullif(btrim(x.nickname),'') IS NOT NULL;
        RETURN;
      END IF;
      SELECT nullif(btrim(x.external_id),''),nullif(btrim(x.nickname),'')
        INTO actor_external_id,actor_name
      FROM XMLTABLE('/sysmsg/sysmsgtemplate/content_template/link_list/link/memberlist/member' PASSING doc
-       COLUMNS link text PATH '../../@name', external_id text PATH 'username', nickname text PATH 'nickname') x
+       COLUMNS link text PATH '../../@name', external_id text PATH 'username[1]', nickname text PATH 'nickname[1]') x
      WHERE x.link=actor_link LIMIT 1;
      IF kind='qr' THEN
        IF actor_external_id IS NULL AND template ~* '(you shared|你分享)' THEN
@@ -85,7 +87,7 @@ BEGIN
      END IF;
      RETURN QUERY SELECT kind,actor_external_id,actor_name,nullif(btrim(x.external_id),''),nullif(btrim(x.nickname),'')
      FROM XMLTABLE('/sysmsg/sysmsgtemplate/content_template/link_list/link/memberlist/member' PASSING doc
-       COLUMNS link text PATH '../../@name', external_id text PATH 'username', nickname text PATH 'nickname') x
+       COLUMNS link text PATH '../../@name', external_id text PATH 'username[1]', nickname text PATH 'nickname[1]') x
      WHERE x.link=target_link AND (nullif(btrim(x.external_id),'') IS NOT NULL OR nullif(btrim(x.nickname),'') IS NOT NULL);
      IF NOT FOUND AND NOT coalesce(owners_target,false) AND target_link IS NULL
         AND coalesce(actor_external_id,actor_name) IS NOT NULL THEN

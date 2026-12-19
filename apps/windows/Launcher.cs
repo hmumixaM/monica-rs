@@ -108,6 +108,26 @@ static class Launcher
         return secrets;
     }
 
+    static bool DatabaseStopped()
+    {
+        using (var status = Process.Start(Child(PgCtl, "status -D db"))) {
+            status.WaitForExit();
+            // pg_ctl status returns 3 when no server is running. Refuse to
+            // start if the cluster is busy or its state cannot be determined.
+            return status.ExitCode == 3;
+        }
+    }
+
+    static bool OwnsDatabase(int port)
+    {
+        // The instance lock covers startup and cleanup. Check our data
+        // directory's pid file and the loopback port allocated for this run.
+        string[] lines;
+        try { lines = File.ReadAllLines(@"db\postmaster.pid"); }
+        catch (FileNotFoundException) { return false; }
+        return lines.Length >= 4 && lines[3] == port.ToString();
+    }
+
     // The hidden host owns both children and the exclusive lock. Even if the user
     // closes the front console, EOF on the private pipe triggers orderly shutdown.
     static void Host()
@@ -115,8 +135,10 @@ static class Launcher
         using (File.Open("instance.lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) {
             string[] secrets = Prepare();
             int pg = FreePort(0);
-            Run(Child(PgCtl, "start -w -t 90 -D db -l postgres.log -o \"-h 127.0.0.1 -p " + pg + " -c wal_level=logical\""));
+            if (!DatabaseStopped()) throw new Exception("The Monica database is already running or unavailable.");
             try {
+                // pg_ctl can time out while PostgreSQL continues recovery.
+                Run(Child(PgCtl, "start -w -t 90 -D db -l postgres.log -o \"-h 127.0.0.1 -p " + pg + " -c wal_level=logical\""));
                 int preferred = File.Exists("port") ? int.Parse(File.ReadAllText("port")) : 17494;
                 int port = FreePort(preferred);
                 string origin = "http://127.0.0.1:" + port;
@@ -165,7 +187,8 @@ static class Launcher
                     }
                 }
             } finally {
-                Run(Child(PgCtl, "stop -m fast -w -t 90 -D db"));
+                if (OwnsDatabase(pg))
+                    Run(Child(PgCtl, "stop -m fast -w -t 90 -D db"));
             }
         }
     }
@@ -189,12 +212,23 @@ static class Launcher
         throw new OperationCanceledException();
     }
 
+    static bool ValidEmail(string email)
+    {
+        // Only accept addresses that can be submitted by the browser login form.
+        const string label = @"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?";
+        return email.Length <= 320 && System.Text.RegularExpressions.Regex.IsMatch(email,
+            @"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@" + label + @"(?:\." + label + @")+$");
+    }
+
     static object Credentials()
     {
         Console.WriteLine("Create the first local Monica account. No email will be sent.");
         for (;;) {
             string email = Prompt("Email: ", false).Trim();
-            if (!System.Text.RegularExpressions.Regex.IsMatch(email, @"^[^@\s]+@[^@\s]+\.[^@\s]+$") || email.Length > 320) continue;
+            if (!ValidEmail(email)) {
+                Console.WriteLine("Please enter an email address such as name@example.com.");
+                continue;
+            }
             string password = Prompt("Password (12-512 characters, hidden): ", true);
             if (password.Length < 12 || password.Length > 512 || password != Prompt("Confirm password: ", true)) {
                 Console.WriteLine("Please check the password length and confirmation.");
@@ -218,6 +252,10 @@ static class Launcher
                 string origin = "http://127.0.0.1:" + int.Parse(line.Split(' ')[1]);
                 bool first = line.EndsWith(" new");
                 if (cancelled) throw new OperationCanceledException();
+                if (test) {
+                    var pidFile = Path.Combine(data, @"db\postmaster.pid");
+                    if (!File.Exists(pidFile)) throw new Exception("Missing database process file.");
+                }
                 if (test && first == restart) throw new Exception("Unexpected account state.");
                 if (!Request(origin + "/login").Contains("<title>Monica Rust</title>"))
                     throw new Exception("Missing Web interface.");
@@ -257,6 +295,9 @@ static class Launcher
                 Host();
                 return 0;
             }
+            if (test && (ValidEmail("a@b..com") || ValidEmail("a@-b.example") ||
+                         !ValidEmail("user+tag@example.invalid")))
+                throw new Exception("Email validation failed.");
             if (!test && args.Length != 0) throw new Exception("Unknown argument.");
             if (!test) Console.CancelKeyPress += delegate(object sender, ConsoleCancelEventArgs e) { e.Cancel = true; cancelled = true; };
             Console.WriteLine("Starting Monica Rust. Data: " + data);
