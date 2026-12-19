@@ -294,7 +294,10 @@ pub(crate) async fn enqueue_in_tx(
             OR (j.status='complete' AND EXISTS(SELECT 1 FROM crm.ai_outputs o
                 WHERE o.kind=j.kind AND o.subject=j.subject AND o.input_hash=j.input_hash))
             OR (NOT $5 AND j.status='failed' AND j.attempts>=$6
-                AND j.completed_at>now()-interval '24 hours'))"#,
+                AND j.completed_at>now()-interval '24 hours'
+                AND NOT EXISTS (SELECT 1 FROM crm.memory_heads m
+                    WHERE m.profile_id=CASE WHEN j.kind='ai.profile' THEN j.subject::uuid END
+                      AND NOT coalesce(j.attempted_memory_generation=m.generation,j.completed_at>=m.updated_at))))"#,
     )
     .bind(kind)
     .bind(subject)
@@ -1125,7 +1128,32 @@ pub async fn enqueue_dispatch(
     } else {
         period.parse::<NaiveDate>()?;
     }
-    Ok(sqlx::query_scalar("INSERT INTO crm.ai_dispatches(id,kind,period,manual_refresh) VALUES($1,$2,$3,$4) ON CONFLICT(kind,period) DO UPDATE SET manual_refresh=ai_dispatches.manual_refresh OR $4,status=CASE WHEN $4 AND ai_dispatches.status='complete' THEN 'queued' ELSE ai_dispatches.status END,cursor=CASE WHEN $4 AND ai_dispatches.status='complete' THEN NULL ELSE ai_dispatches.cursor END RETURNING id").bind(Uuid::new_v4()).bind(kind).bind(period).bind(refresh).fetch_one(pool).await?)
+    // A manual run must revisit earlier pages skipped by the automatic
+    // sweep. Revoking the old token fences its in-flight cursor write.
+    let changed: Option<Uuid> = sqlx::query_scalar(
+        r#"INSERT INTO crm.ai_dispatches(id,kind,period,manual_refresh) VALUES($1,$2,$3,$4)
+           ON CONFLICT(kind,period) DO UPDATE SET manual_refresh=true,status='queued',
+               cursor=NULL,token=NULL,lease_until=NULL,completed_at=NULL,
+               processed_count=0,error_count=0
+           WHERE $4 AND (NOT ai_dispatches.manual_refresh OR ai_dispatches.status='complete')
+           RETURNING id"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(kind)
+    .bind(period)
+    .bind(refresh)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(id) = changed {
+        return Ok(id);
+    }
+    Ok(
+        sqlx::query_scalar("SELECT id FROM crm.ai_dispatches WHERE kind=$1 AND period=$2")
+            .bind(kind)
+            .bind(period)
+            .fetch_one(pool)
+            .await?,
+    )
 }
 /// Schedules whose jobs are the same whatever the period: a newer period only
 /// repeats the sweep that is still running.

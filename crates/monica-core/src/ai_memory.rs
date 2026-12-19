@@ -208,7 +208,7 @@ pub async fn enqueue_pending(pool: &PgPool) -> Result<()> {
     // job history for every person, even those with a current summary.
     let ids: Vec<Uuid> = sqlx::query_scalar(r#"
         WITH due AS MATERIALIZED (
-        SELECT h.profile_id,h.updated_at,p.generation FROM crm.memory_heads h
+        SELECT h.profile_id,h.updated_at,h.generation AS memory_generation,p.generation FROM crm.memory_heads h
         JOIN crm.profiles p ON p.id=h.profile_id AND p.archived_at IS NULL AND p.profile_type='person'
         LEFT JOIN crm.memory_current c ON c.profile_id=h.profile_id
         WHERE NOT EXISTS(SELECT 1 FROM crm.memory_legacy_pending s WHERE s.profile_id=h.profile_id)
@@ -219,7 +219,8 @@ pub async fn enqueue_pending(pool: &PgPool) -> Result<()> {
         SELECT d.profile_id FROM due d
         WHERE NOT coalesce((
             SELECT j.status='failed' AND j.attempts>=$4 AND j.completed_at>now()-interval '24 hours'
-               AND j.completed_at>=d.updated_at AND j.model=$1 AND j.input->>'chunk_model'=$3
+               AND coalesce(j.attempted_memory_generation=d.memory_generation,j.completed_at>=d.updated_at)
+               AND j.model=$1 AND j.input->>'chunk_model'=$3
                AND j.privacy=$5 AND j.source_versions->>'profile'=d.generation::text
                AND j.input->>'prompt_version'=$6
             FROM crm.ai_subject_heads a JOIN crm.ai_jobs j ON j.id=a.job_id
@@ -234,7 +235,8 @@ pub async fn enqueue_pending(pool: &PgPool) -> Result<()> {
         .bind(super::PROMPT_VERSION)
         .fetch_all(pool).await?;
     for profile in ids {
-        let id = super::enqueue(pool, "ai.profile", &profile.to_string()).await?;
+        // A final attempt may have failed since the candidate query.
+        let id = super::enqueue_request(pool, "ai.profile", &profile.to_string(), false).await?;
         sqlx::query("UPDATE crm.ai_jobs SET status='queued',attempts=0,completed_at=NULL WHERE id=$1 AND status='complete'").bind(id).execute(pool).await?;
     }
     Ok(())
@@ -455,6 +457,11 @@ pub async fn refresh<P: Provider>(pool: &PgPool, provider: &P, lease: &Lease) ->
     let Some(generation) = generation else {
         return Ok(Refresh::NoInputs);
     };
+    // Record the exact snapshot before releasing the read transaction.
+    // No row lock or transaction is held over the provider call.
+    sqlx::query("UPDATE crm.ai_jobs SET attempted_memory_generation=$3 WHERE id=$1 AND token=$2 AND attempts>=$4 AND attempted_memory_generation IS DISTINCT FROM $3")
+        .bind(lease.id).bind(lease.token).bind(generation).bind(super::MAX_ATTEMPTS)
+        .execute(&mut *read).await?;
     let policy: Privacy = serde_json::from_value(lease.privacy["policy"].clone())?;
     let policy = policy_hash(&policy);
     let include_private = lease.privacy["policy"]["include_messages"] == true;

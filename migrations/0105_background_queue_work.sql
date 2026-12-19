@@ -2,6 +2,10 @@
 -- including when a worker restarts partway through paging.
 ALTER TABLE crm.ai_dispatches ADD COLUMN manual_refresh boolean NOT NULL DEFAULT false;
 
+-- The model can fail after new evidence arrives. Compare the version read
+-- by its final attempt, not the time when the provider returned the error.
+ALTER TABLE crm.ai_jobs ADD COLUMN attempted_memory_generation bigint;
+
 -- The input and its queue position commit together, even for older producers.
 -- The trigger also blocks concurrent writers until the one-time repair commits.
 CREATE FUNCTION crm.queue_media_import() RETURNS trigger LANGUAGE plpgsql AS $$

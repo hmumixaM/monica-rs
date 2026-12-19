@@ -93,10 +93,23 @@ async fn automatic_planning_respects_exhausted_attempts_and_manual_refresh(pool:
     assert!(ai::dispatch_one(&pool).await.unwrap());
     assert_eq!(state().await, ("failed".into(), 3));
 
-    // The settings page can explicitly restart the same completed sweep.
+    // The settings page takes over an automatic sweep already past this
+    // person. Its in-flight worker must not advance the new manual cursor.
+    let old_token = Uuid::new_v4();
+    sqlx::query("UPDATE crm.ai_dispatches SET status='running',cursor=$1,token=$2,lease_until=now()+interval '1 minute'")
+        .bind(id.to_string()).bind(old_token).execute(&pool).await.unwrap();
     ai::enqueue_dispatch(&pool, "ai.profiles", "2026-12-13", true)
         .await
         .unwrap();
+    assert_eq!(
+        sqlx::query("UPDATE crm.ai_dispatches SET status='complete' WHERE token=$1")
+            .bind(old_token)
+            .execute(&pool)
+            .await
+            .unwrap()
+            .rows_affected(),
+        0
+    );
     assert!(ai::dispatch_one(&pool).await.unwrap());
     assert_eq!(state().await, ("queued".into(), 0));
 
@@ -113,6 +126,26 @@ async fn automatic_planning_respects_exhausted_attempts_and_manual_refresh(pool:
     ai::memory::enqueue_pending(&pool).await.unwrap();
     assert_eq!(state().await, ("queued".into(), 0));
 
+    // The third attempt saw generation 0. New material was committed
+    // before its failure, so completion time alone would hide generation 1.
+    sqlx::query("UPDATE crm.ai_jobs SET attempted_memory_generation=0 WHERE id=$1")
+        .bind(job)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE crm.memory_heads SET generation=1,updated_at=now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    exhaust().await;
+    ai::memory::enqueue_pending(&pool).await.unwrap();
+    assert_eq!(state().await, ("queued".into(), 0));
+    sqlx::query("UPDATE crm.ai_jobs SET attempted_memory_generation=1 WHERE id=$1")
+        .bind(job)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     exhaust().await;
     sqlx::query("UPDATE crm.ai_settings SET model='replacement-model'")
         .execute(&pool)
@@ -122,6 +155,58 @@ async fn automatic_planning_respects_exhausted_attempts_and_manual_refresh(pool:
     let replacement = ai::claim(&pool).await.unwrap().unwrap();
     assert_ne!(replacement.id, job);
     assert_eq!(replacement.model, "replacement-model");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn profile_failure_between_discovery_and_enqueue_keeps_attempt_budget(pool: PgPool) {
+    let id = person(&pool).await;
+    sqlx::query("INSERT INTO crm.memory_heads(profile_id) VALUES($1)")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let job = ai::enqueue(&pool, "ai.profile", &id.to_string())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE crm.ai_jobs SET status='running',attempts=3 WHERE id=$1")
+        .bind(job)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The candidate query can read this person, but the snapshot's FOR SHARE
+    // waits until the concurrent failure commits.
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM crm.profiles WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let planner = tokio::spawn({
+        let pool = pool.clone();
+        async move { ai::memory::enqueue_pending(&pool).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))")
+            .fetch_one(&mut *gate).await.unwrap() {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    sqlx::query("UPDATE crm.ai_jobs SET status='failed',completed_at=now() WHERE id=$1")
+        .bind(job)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    gate.commit().await.unwrap();
+    planner.await.unwrap().unwrap();
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT status='failed' AND attempts=3 FROM crm.ai_jobs WHERE id=$1"
+        )
+        .bind(job)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
