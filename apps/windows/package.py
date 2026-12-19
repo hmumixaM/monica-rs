@@ -59,6 +59,9 @@ def package(args):
         archive = shutil.make_archive(str(temp / "preview"), "zip", temp, bundle.name)
         unpacked = temp / "extracted"
         shutil.unpack_archive(archive, unpacked)
+        pg_bin = unpacked / bundle.name / "postgres/bin"
+        for tool in ("postgres.exe", "initdb.exe", "pg_ctl.exe"):
+            subprocess.run([pg_bin / tool, "--version"], check=True)
         subprocess.run([unpacked / bundle.name / "Monica Rust.exe", "--smoke-test"],
                        check=True, timeout=600)
         shutil.copyfile(archive, args.output)

@@ -35,15 +35,23 @@ static class Launcher
             if (key.StartsWith("MONICA_", StringComparison.OrdinalIgnoreCase) ||
                 key.StartsWith("PG", StringComparison.OrdinalIgnoreCase))
                 child.EnvironmentVariables.Remove(key);
+        // initdb and pg_ctl can start a restricted copy of themselves on Windows.
+        // Resolve libpq and its dependencies from this distribution for every child.
+        if (Path.GetDirectoryName(file) == Path.GetDirectoryName(PgCtl))
+            child.EnvironmentVariables["PATH"] = Path.GetDirectoryName(PgCtl) + ";" +
+                Path.Combine(Root, @"postgres\lib") + ";" + Environment.SystemDirectory + ";" +
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         return child;
     }
 
     static void Run(ProcessStartInfo command)
     {
+        command.RedirectStandardError = true;
         using (var process = Process.Start(command)) {
+            string error = process.StandardError.ReadToEnd();
             process.WaitForExit();
             if (process.ExitCode != 0)
-                throw new Exception(Path.GetFileName(command.FileName) + " failed (" + process.ExitCode + ").");
+                throw new Exception(Path.GetFileName(command.FileName) + " failed (" + process.ExitCode + "). " + error.Trim());
         }
     }
 
@@ -128,6 +136,7 @@ static class Launcher
                 env["MONICA_ORIGIN"] = origin;
                 env["MONICA_ADAPTERS_ENABLED"] = "false";
                 Run(cmd);
+                cmd.RedirectStandardError = false;
                 cmd.Arguments = "serve --listen 127.0.0.1:" + port;
                 cmd.RedirectStandardInput = cmd.RedirectStandardOutput = true;
                 env["MONICA_EXIT_ON_STDIN_EOF"] = "1";
