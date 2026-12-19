@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
-import tempfile
+import uuid
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,8 +34,11 @@ def postgres(temp, bundle):
 
 
 def package(args):
-    with tempfile.TemporaryDirectory(prefix="Monica build ") as directory:
-        temp = Path(directory)
+    # Inherit the user profile's ACL. A private admin-owned tempfile directory
+    # can prevent the restricted PostgreSQL child from loading its DLLs.
+    temp = Path(os.environ["LOCALAPPDATA"]) / ("Monica build " + uuid.uuid4().hex)
+    temp.mkdir()
+    try:
         bundle = temp / "Monica Rust"
         bundle.mkdir()
         postgres(temp, bundle)
@@ -65,6 +68,8 @@ def package(args):
         subprocess.run([unpacked / bundle.name / "Monica Rust.exe", "--smoke-test"],
                        check=True, timeout=600)
         shutil.copyfile(archive, args.output)
+    finally:
+        shutil.rmtree(temp)
 
 
 if __name__ == "__main__":

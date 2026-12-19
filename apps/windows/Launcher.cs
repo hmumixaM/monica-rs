@@ -35,20 +35,15 @@ static class Launcher
             if (key.StartsWith("MONICA_", StringComparison.OrdinalIgnoreCase) ||
                 key.StartsWith("PG", StringComparison.OrdinalIgnoreCase))
                 child.EnvironmentVariables.Remove(key);
-        // initdb and pg_ctl can start a restricted copy of themselves on Windows.
-        // Resolve libpq and its dependencies from this distribution for every child.
-        if (Path.GetDirectoryName(file) == Path.GetDirectoryName(PgCtl))
-            child.EnvironmentVariables["PATH"] = Path.GetDirectoryName(PgCtl) + ";" +
-                Path.Combine(Root, @"postgres\lib") + ";" + Environment.SystemDirectory + ";" +
-                Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         return child;
     }
 
     static void Run(ProcessStartInfo command)
     {
-        command.RedirectStandardError = true;
+        // Do not wait on a pipe inherited by a long-lived PostgreSQL child.
+        command.RedirectStandardError = command.FileName != PgCtl;
         using (var process = Process.Start(command)) {
-            string error = process.StandardError.ReadToEnd();
+            string error = command.RedirectStandardError ? process.StandardError.ReadToEnd() : "";
             process.WaitForExit();
             if (process.ExitCode != 0)
                 throw new Exception(Path.GetFileName(command.FileName) + " failed (" + process.ExitCode + "). " + error.Trim());
