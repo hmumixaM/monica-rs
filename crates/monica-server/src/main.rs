@@ -330,6 +330,22 @@ async fn shutdown_signal() {
             _ = terminate.recv() => {},
         }
     }
+    // The Windows launcher owns the write end of a private pipe. An orderly
+    // stop and a launcher crash both close it. Avoid Tokio's blocking stdin
+    // worker, which could outlive a Ctrl+C shutdown while the pipe is open.
+    #[cfg(windows)]
+    if std::env::var("MONICA_EXIT_ON_STDIN_EOF").as_deref() == Ok("1") {
+        let (closed, eof) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            let _ = closed.send(());
+        });
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = eof => {},
+        }
+        return;
+    }
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
 }

@@ -22,7 +22,7 @@ def build(archive, output, jobs):
     dependencies = ('openssl@3', 'lz4', 'zstd')
     arguments = [
         f'--prefix={output}', '--without-readline',
-        '--with-openssl', '--with-icu', '--with-lz4', '--with-zstd',
+        '--with-openssl', '--with-icu', '--with-libxml', '--with-lz4', '--with-zstd',
     ]
     env = {
         **os.environ,

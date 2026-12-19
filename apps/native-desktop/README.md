@@ -42,7 +42,7 @@ python3 scripts/macos-verify.py 'apps/native-desktop/src-tauri/target/release/bu
 
 `macos-bundle.py` requires a fresh output directory (default `apps/native-desktop/runtime`). It copies only explicit server/static assets, PostgreSQL executables/libraries, ffprobe, the WhatsApp Go bridge, Chatlog and the isolated Python/Chromium distribution, relocates dynamic dependencies, signs changed native files and rejects remaining Homebrew links. For a repeat build, preserve the previous runtime outside that location and create a new output. `--server` and `--postgres-prefix` can select explicit test inputs. No existing database, browser session, collector configuration or `.env` is read.
 
-For distributable packages, build PostgreSQL from the [upstream 16.15 source archive](https://ftp.postgresql.org/pub/source/v16.15/postgresql-16.15.tar.bz2). Install the Apple Silicon Homebrew build dependencies `openssl@3`, `icu4c@78`, `lz4`, `zstd`, `pkgconf`, and ensure the Xcode command-line tools are available.
+For distributable packages, build PostgreSQL from the [upstream 16.15 source archive](https://ftp.postgresql.org/pub/source/v16.15/postgresql-16.15.tar.bz2). Install the Apple Silicon Homebrew build dependencies `openssl@3`, `icu4c@78`, `lz4`, `zstd`, `pkgconf`, and ensure the Xcode command-line tools are available. The build enables `--with-libxml` using the macOS SDK's libxml2. The WeChat notice migration uses `xml_is_well_formed_document` and `XMLTABLE` to read archived messages.
 
 ```sh
 python3 scripts/macos-build-portable.py /path/to/postgresql-16.15.tar.bz2 .local-validation/portable-postgres
