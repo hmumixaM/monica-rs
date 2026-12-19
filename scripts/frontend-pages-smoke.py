@@ -47,7 +47,7 @@ def check_pages(origin,dsn,control_token,native_root):
     INSERT INTO crm.contact_events(id,provider,profile_id,kind,external_id,occurred_at,content) VALUES('{call}','wechat','{p}','call','call',now(),'{{"media_type":"voice","direction":"in","status":"completed","duration_seconds":60}}');
     INSERT INTO crm.timeline_events(id,provider,object_id,source_account_id,profile_id,event_type,external_id,occurred_at,content,content_hash,version) VALUES
     ('{post}','wechat','{uuid.uuid4()}','{account}','{p}','post','post',now(),'{{"text":"Synthetic Chicago post","location":{{"latitude":"41.88","longitude":"-87.63","name":"Synthetic Chicago Place"}}}}','synthetic-post',1),
-    ('{story}','wechat','{uuid.uuid4()}','{account}','{peer}','story','story',now(),'{{"text":"Synthetic story","coordinate_format":"chatlog_sns_xml","location":{{"latitude":"2.35","longitude":"48.85","name":"Synthetic Paris"}}}}','synthetic-story',1);
+    ('{story}','wechat','{uuid.uuid4()}','{account}','{peer}','story','story',now(),'{{"text":"Synthetic story","raw_xml_sha256":"synthetic-hash","location":{{"latitude":"2.35","longitude":"48.85","name":"Synthetic Paris"}}}}','synthetic-story',1);
     INSERT INTO crm.social_interactions(id,post_id,provider,external_id,interaction_type,author_profile_id,occurred_at,content) VALUES('{interaction}','{post}','wechat','like','like','{peer}',now(),'{{}}');""")
     sql('INSERT INTO crm.message_months_utc SELECT * FROM crm.message_months')
     chatlog=str(uuid.uuid4())
@@ -151,7 +151,10 @@ def check_pages(origin,dsn,control_token,native_root):
     map_version=sql(map_tokens)
     sql(f"BEGIN;UPDATE crm.conversation_days SET sent=sent+1 WHERE conversation_id='{conversation}';UPDATE crm.conversation_days SET sent=sent-1 WHERE conversation_id='{conversation}';COMMIT;")
     assert sql(map_tokens)==map_version  # message refresh never invalidates maps
-    assert request(f'/api/v1/profiles/{p}/locations')['place_count']>=1
+    normal_points=request(f'/api/v1/profiles/{p}/locations')['points']
+    assert [(point['latitude'],point['longitude']) for point in normal_points]==[(41.88,-87.63)],normal_points
+    imported_points=request(f'/api/v1/profiles/{peer}/locations')['points']
+    assert [(point['latitude'],point['longitude']) for point in imported_points]==[(48.85,2.35)],imported_points
     request('/api/v1/metrics/locations?provider=invalid',status=422)
     hits=request('/api/v1/search?q=Synthetic');assert {'profile','tag','timeline'}<=set(h['entity_type'] for h in hits)
     exact=request('/api/v1/search?q=%25_');assert len(exact)==1 and exact[0]['id']==p,exact
@@ -173,10 +176,12 @@ def check_pages(origin,dsn,control_token,native_root):
     assert request(f'/api/v1/profiles/{group}/locations')=={'profile_id':group,'total_posts_with_location':0,'place_count':0,'points':[],'field_sources':[]}
     visits=[{'name':'Archived place','lat':41.88,'lon':-87.63,'visits':4,'first':'2024-01-01T00:00:00Z','last':'2024-02-01T00:00:00Z','moments':[{'at':'2024-01-02T00:00:00Z','text':'Synthetic visit'}]},{'poiName':'Another place','latitude':41.880001,'longitude':-87.630001,'visits':2}]
     request(field,{'field_key':'wechat.location_history','value':{'places':visits}},method='PATCH')
-    # Exact pinned Python reducer output; source hashes are recorded in GOLDEN.
+    # The Rust API includes precision alongside the pinned Python point fields.
     expected=GOLDEN['location_points']
     actual=request(f'/api/v1/profiles/{p}/locations')
-    assert actual['points']==expected,(actual['points'],expected)
+    assert [point['precision'] for point in actual['points']]==['coordinate','coordinate']
+    pinned_points=[{key:value for key,value in point.items() if key!='precision'} for point in actual['points']]
+    assert pinned_points==expected,(pinned_points,expected)
     assert actual['total_posts_with_location']==6 and actual['place_count']==2
     def native(path,body):
         req=urllib.request.Request(origin+'/internal/'+path,data=json.dumps(body).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+control_token})

@@ -19,6 +19,7 @@ import { GroupOverview } from "./people";
 import styles from "./profile.module.css";
 import { RelationshipPulse } from "./pulse";
 import type { Profile } from "./types";
+import { WeChatNoticeStats } from "./wechat-notices";
 
 const MergePerson = dynamic(() => import("./merge-person").then(module => module.MergePerson), { loading: () => <Skeleton height={160} /> });
 const ProfilePhotoGallery = dynamic(() => import("../faces/profile-photos").then(module => module.ProfilePhotoGallery), { loading: () => <Skeleton height={160} /> });
@@ -113,7 +114,7 @@ export function ProfileView({ profileId }: { profileId: string }) {
     {tab === "messages" && <MessagesTab profileId={profileId} person={person} />}
     {tab === "records" && <div data-tab-panel="records"><RecordsView profileId={profileId} /></div>}
     {tab === "contact-events" && <div data-tab-panel="contact-events"><ContactEvents profileId={profileId} kind={params.get("kind") || "call"} /></div>}
-    {tab === "relationships" && <div data-tab-panel="relationships">{person ? <RelationshipsTab profileId={profileId} /> : <GroupOverview profile={profile} />}</div>}
+    {tab === "relationships" && <div data-tab-panel="relationships">{person ? <RelationshipsTab profileId={profileId} /> : <><WeChatNoticeStats key={profileId} profileId={profileId} group /><GroupOverview profile={profile} /></>}</div>}
     {tab === "history" && <div data-tab-panel="history"><HistoryView profileId={profileId} /></div>}
     {photo && <PhotoViewer src={photo.src} alt={photo.alt} origin={photo.origin} onClose={() => setPhoto(null)} />}
   </Page>;

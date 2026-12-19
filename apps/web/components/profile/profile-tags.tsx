@@ -10,11 +10,12 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/field";
 import { Section } from "../ui/primitives";
 import styles from "./profile-tags.module.css";
+import { WeChatNoticeLabels } from "./wechat-notices";
 
 const SUGGESTIONS = 8;
 const SOURCE_NAMES: Record<string, string> = { manual: "手动添加", wechat: "来自微信标签", monica: "来自 Monica", instagram: "来自 Instagram", linkedin: "来自 LinkedIn" };
 
-export function ProfileTags({ profileId, tags }: { profileId: string; tags: (TagRef & { source_type: string })[] }) {
+export function ProfileTags({ profileId, tags, person }: { profileId: string; person: boolean; tags: (TagRef & { source_type: string })[] }) {
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
@@ -51,7 +52,8 @@ export function ProfileTags({ profileId, tags }: { profileId: string; tags: (Tag
 
   return <Section title="标签" icon={<Tags size={15} aria-hidden="true" />}
     action={!adding && <Button variant="ghost" size="sm" onClick={() => setAdding(true)}><Plus size={13} />添加</Button>}>
-    {tags.length > 0 && <div className={styles.chips}>
+    {(tags.length > 0 || person) && <div className={styles.chips}>
+      {person && <WeChatNoticeLabels profileId={profileId} />}
       {tags.map((tag) => <span key={tag.id} className={styles.chip} title={SOURCE_NAMES[tag.source_type] ?? tag.source_type}>
         <Link href={`/profiles?tag=${tag.id}`}>{tag.name}</Link>
         <button type="button" disabled={busy} aria-label={`移除标签${tag.name}`}

@@ -24,7 +24,7 @@ import type { Profile } from "./types";
  */
 export function ProfileOverview({ profile, hasPosts = false }: { profile: Profile; hasPosts?: boolean }) {
   const person = profile.profile_type === "person";
-  const tags = <ProfileTags profileId={profile.id} tags={profile.tags ?? []} />;
+  const tags = <ProfileTags profileId={profile.id} person={person} tags={profile.tags ?? []} />;
   if (!person) return <div className={styles.overview} data-tab-panel="overview">
     <div className={styles.factsColumn}>
       <PlatformBios profile={profile} />

@@ -391,3 +391,76 @@ async fn instagram_posts_and_linkedin_mutuals_join_the_relationship_graph(pool: 
     mutuals(json!({"count":1,"is_complete":true,"connections":[{"display_name":"Carol","profile_url":"https://www.linkedin.com/in/carol-li"}]})).await;
     assert_eq!(connected().await, ["Carol"]);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn archived_wechat_invites_use_stable_people_and_keep_the_message(pool: sqlx::PgPool) {
+    let (state, user, inviter, _root) = super::tests::fixture(&pool).await;
+    let invitee = Uuid::new_v4();
+    let conversation = Uuid::new_v4();
+    let message = Uuid::new_v4();
+    let content = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO crm.profiles(id,profile_type,display_name) VALUES($1,'person','Invitee')",
+    )
+    .bind(invitee)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (id, external) in [(inviter, "wxid_inviter"), (invitee, "wxid_invitee")] {
+        sqlx::query("INSERT INTO crm.identities(id,profile_id,provider,external_id,status) VALUES(gen_random_uuid(),$1,'wechat',$2,'active')")
+            .bind(id).bind(external).execute(&pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO crm.sessions(id,user_id,token_hash,expires_at) VALUES(gen_random_uuid(),$1,$2,now()+interval '1 hour')")
+        .bind(user).bind(monica_core::identity::bytes_hash(b"graph-cache-session")).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO crm.conversations(id,provider,account,external_id,conversation_type) VALUES($1,'wechat','wxid_inviter','demo@chatroom','group')")
+        .bind(conversation).execute(&pool).await.unwrap();
+    let app = crate::auth::routes(state);
+    let path = "/api/v1/relationships/graph?format=monica";
+    let (before, _) = graph(&app, path).await;
+    sqlx::query("INSERT INTO crm.message_search(message_id,conversation_id,provider,account,external_id,sender,occurred_at,body,message_type) VALUES($1,$2,'wechat','wxid_inviter','notice','system',now(),E'Name A\nName B','10000')")
+        .bind(message).bind(conversation).execute(&pool).await.unwrap();
+    let raw = r#"demo@chatroom:
+<sysmsg type="sysmsgtemplate"><sysmsgtemplate><content_template>
+<template><![CDATA[$username$ invited $names$ to the group chat]]></template>
+<link_list>
+<link name="username"><memberlist><member><username>wxid_inviter</username><nickname>Name A</nickname></member></memberlist></link>
+<link name="names"><memberlist>
+<member><username>wxid_invitee</username><nickname>Name B</nickname></member>
+<member><username>wxid_unmatched</username><nickname>Invitee</nickname></member>
+</memberlist></link>
+</link_list></content_template></sysmsgtemplate></sysmsg>"#;
+    sqlx::query("INSERT INTO crm.content_objects(id,content_kind,sha256,byte_length,payload_json) VALUES($1,'message','demo',$2,jsonb_build_object('text',$3::text))")
+        .bind(content).bind(raw.len() as i64).bind(raw).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO crm.legacy_message_evidence(message_id,content_object_id,original) VALUES($1,$2,'{}')")
+        .bind(message).bind(content).execute(&pool).await.unwrap();
+
+    let (after, graph) = graph(&app, path).await;
+    assert_ne!(after, before);
+    let edge = &graph["edges"][0];
+    let a = edge["a"].as_u64().unwrap() as usize;
+    assert_eq!(
+        edge["wechat_invitations"],
+        if graph["nodes"][a]["profile_id"] == json!(inviter) {
+            json!([1, 0])
+        } else {
+            json!([0, 1])
+        }
+    );
+
+    let response = request(
+        &app,
+        &format!("/api/v1/profiles/{inviter}/wechat-notices"),
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let value: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 32_000).await.unwrap()).unwrap();
+    assert_eq!(value["stats"][0]["outgoing"], 2);
+    assert!(value["rows"].as_array().unwrap().iter().any(|row| {
+        row["message_id"] == json!(message)
+            && row["conversation_id"] == json!(conversation)
+            && row["target_profile_id"].is_null()
+    }));
+}

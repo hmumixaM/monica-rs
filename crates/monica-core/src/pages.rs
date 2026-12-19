@@ -101,22 +101,34 @@ fn number(v: &Value) -> Option<f64> {
         .or_else(|| v.as_str()?.parse().ok())
         .filter(|n| n.is_finite())
 }
-pub fn coordinates(v: &Value, format: Option<&str>) -> Option<Coordinates> {
-    let mut lat = number(v.get("latitude").or_else(|| v.get("lat"))?)?;
-    let mut lon = number(
+const CHATLOG_SNS_XML: &str = "chatlog_sns_xml";
+
+pub fn post_coordinate_format(format: Option<&str>, has_wechat_xml: bool) -> Option<&str> {
+    format.or(has_wechat_xml.then_some(CHATLOG_SNS_XML))
+}
+
+pub fn coordinate_pair(v: &Value, format: Option<&str>) -> Option<(f64, f64)> {
+    let lat = number(v.get("latitude").or_else(|| v.get("lat"))?)?;
+    let lon = number(
         v.get("longitude")
             .or_else(|| v.get("lon"))
             .or_else(|| v.get("lng"))?,
     )?;
-    if format == Some("chatlog_sns_xml") {
-        std::mem::swap(&mut lat, &mut lon);
+    let valid = |lat: f64, lon: f64| {
+        (-90.0..=90.0).contains(&lat)
+            && (-180.0..=180.0).contains(&lon)
+            && (lat != 0.0 || lon != 0.0)
+    };
+    if format == Some(CHATLOG_SNS_XML) && valid(lon, lat) {
+        return Some((lon, lat));
     }
-    if !(-90.0..=90.0).contains(&lat)
-        || !(-180.0..=180.0).contains(&lon)
-        || (lat == 0.0 && lon == 0.0)
-    {
-        return None;
-    }
+    // Some older SNS XML uses standard field order. Keep it when swapping
+    // would produce an impossible latitude.
+    valid(lat, lon).then_some((lat, lon))
+}
+
+pub fn coordinates(v: &Value, format: Option<&str>) -> Option<Coordinates> {
+    let (lat, lon) = coordinate_pair(v, format)?;
     let label = [
         "name", "poiName", "poi_name", "poi", "address", "city", "province", "country", "label",
     ]
@@ -500,5 +512,24 @@ mod tests {
         assert_eq!((swapped.latitude, swapped.longitude), (48.85, 2.35));
         assert_eq!(swapped.label, "Paris");
         assert_eq!(p.label, "上海");
+        let legacy_format = post_coordinate_format(None, true);
+        let shanghai = json!({"latitude":121.47,"longitude":31.23});
+        let standard_xml = json!({"latitude":26.46,"longitude":111.59});
+        assert_eq!(
+            coordinate_pair(&shanghai, legacy_format),
+            Some((31.23, 121.47))
+        );
+        assert_eq!(
+            coordinate_pair(&standard_xml, legacy_format),
+            Some((26.46, 111.59))
+        );
+        assert_eq!(
+            coordinate_pair(&shanghai, post_coordinate_format(Some("gcj02"), true)),
+            None
+        );
+        assert_eq!(
+            coordinate_pair(&json!({"lat":0,"lon":0}), legacy_format),
+            None
+        );
     }
 }

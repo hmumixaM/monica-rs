@@ -1,4 +1,5 @@
 //! Source-backed annotations; no guessed identity, location or effect names.
+use monica_core::pages::{coordinate_pair, post_coordinate_format};
 use serde_json::{Value, json};
 
 fn text(v: &Value) -> String {
@@ -15,9 +16,6 @@ fn valid_user(v: &Value) -> Option<&str> {
             && s.bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"_.".contains(&c))
     })
-}
-fn number(v: &Value) -> Option<f64> {
-    v.as_f64().or_else(|| v.as_str()?.parse().ok())
 }
 fn unique(items: &mut Vec<Value>, value: Value) {
     if !items.contains(&value) {
@@ -46,25 +44,18 @@ pub fn normalize(
         .as_array()
         .cloned()
         .unwrap_or_else(|| vec![payload["location"].clone()]);
+    let format = post_coordinate_format(
+        payload["coordinate_format"].as_str(),
+        provider == "wechat"
+            && payload["raw_xml_sha256"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+    );
     for place in places
         .iter()
         .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
     {
-        let mut point = number(place.get("latitude").unwrap_or(&place["lat"])).zip(number(
-            place
-                .get("longitude")
-                .or(place.get("lon"))
-                .unwrap_or(&place["lng"]),
-        ));
-        if payload["raw_xml_sha256"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
-        {
-            point = point.map(|(a, b)| (b, a));
-        }
-        point = point.filter(|(a, b)| {
-            (-90.0..=90.0).contains(a) && (-180.0..=180.0).contains(b) && (*a != 0.0 || *b != 0.0)
-        });
+        let point = coordinate_pair(place, format);
         let label = [
             "name", "poiName", "poi_name", "poi", "address", "city", "province", "country",
         ]

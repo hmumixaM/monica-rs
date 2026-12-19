@@ -125,6 +125,7 @@ const PROFILE_TABS = {
   "contact-events-summary": "contact-events/summary",
   "contact-events": "contact-events",
   "moments-circle": "moments-circle",
+  "wechat-notices": "wechat-notices",
   messages: "messages",
 } as const;
 
