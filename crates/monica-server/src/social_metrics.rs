@@ -24,7 +24,23 @@ pub async fn read(
     {
         providers[provider] = json!({"posts":0,"likes":0,"comments":0,"authors":0,"local_photo_posts":0,"people":0,"monthly":[],"leaders":[],"charts":[]});
     }
-    let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('provider',provider,'posts',count(*),'authors',count(DISTINCT profile_id),'likes',coalesce(sum(CASE WHEN jsonb_typeof(content->'like_count')='number' THEN (content->>'like_count')::bigint ELSE 0 END),0),'comments',coalesce(sum(CASE WHEN jsonb_typeof(content->'comment_count')='number' THEN (content->>'comment_count')::bigint ELSE 0 END),0),'first',min(occurred_at),'latest',max(occurred_at)) FROM crm.timeline_events WHERE event_type='post' AND provider=ANY($2) AND ($3::text IS NULL OR provider=$3) AND (NOT $4 OR status NOT IN ('deleted','merged')) AND ($1::uuid IS NULL OR profile_id=$1) GROUP BY provider").bind(profile).bind(PROVIDERS.to_vec()).bind(provider).bind(posts_only).fetch_all(&mut *tx).await?;
+    let rows: Vec<Value> = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+            'provider',provider,'posts',count(*),'authors',count(DISTINCT profile_id),
+            'likes',coalesce(sum(CASE WHEN jsonb_typeof(like_count)='number' THEN (like_count#>>'{}')::bigint ELSE 0 END),0),
+            'comments',coalesce(sum(CASE WHEN jsonb_typeof(comment_count)='number' THEN (comment_count#>>'{}')::bigint ELSE 0 END),0),
+            'first',min(occurred_at),'latest',max(occurred_at))
+           FROM crm.timeline_events JOIN crm.social_post_counts USING(id)
+           WHERE event_type='post' AND provider=ANY($2) AND ($3::text IS NULL OR provider=$3)
+             AND (NOT $4 OR status NOT IN ('deleted','merged')) AND ($1::uuid IS NULL OR profile_id=$1)
+           GROUP BY provider"#,
+    )
+    .bind(profile)
+    .bind(PROVIDERS.to_vec())
+    .bind(provider)
+    .bind(posts_only)
+    .fetch_all(&mut *tx)
+    .await?;
     for row in rows {
         let provider = row["provider"].as_str().unwrap();
         providers[provider]
@@ -60,7 +76,22 @@ pub async fn read(
             }
         }
     }
-    let leaders:Vec<Value>=sqlx::query_scalar("WITH totals AS(SELECT provider,profile_id,count(*) posts,sum(coalesce((content->>'like_count')::bigint,0)+coalesce((content->>'comment_count')::bigint,0)) value FROM crm.timeline_events WHERE event_type='post' AND profile_id IS NOT NULL AND ($1::uuid IS NULL OR profile_id=$1) GROUP BY provider,profile_id),ranked AS(SELECT t.*,p.display_name name,p.avatar_media_id,row_number() OVER(PARTITION BY t.provider ORDER BY t.value DESC,t.posts DESC,t.profile_id) ranking FROM totals t JOIN crm.profiles p ON p.id=t.profile_id WHERE p.archived_at IS NULL) SELECT to_jsonb(r) FROM ranked r WHERE ranking<=8 ORDER BY provider,ranking").bind(profile).fetch_all(pool).await?;
+    let leaders: Vec<Value> = sqlx::query_scalar(
+        r#"WITH totals AS (
+            SELECT provider,profile_id,count(*) posts,
+                   sum(coalesce((like_count#>>'{}')::bigint,0)+coalesce((comment_count#>>'{}')::bigint,0)) value
+            FROM crm.timeline_events JOIN crm.social_post_counts USING(id)
+            WHERE event_type='post' AND profile_id IS NOT NULL AND ($1::uuid IS NULL OR profile_id=$1)
+            GROUP BY provider,profile_id
+           ), ranked AS (
+            SELECT t.*,p.display_name name,p.avatar_media_id,
+                   row_number() OVER(PARTITION BY t.provider ORDER BY t.value DESC,t.posts DESC,t.profile_id) ranking
+            FROM totals t JOIN crm.profiles p ON p.id=t.profile_id WHERE p.archived_at IS NULL
+           ) SELECT to_jsonb(r) FROM ranked r WHERE ranking<=8 ORDER BY provider,ranking"#,
+    )
+    .bind(profile)
+    .fetch_all(pool)
+    .await?;
     for row in leaders {
         providers[row["provider"].as_str().unwrap()]["leaders"]
             .as_array_mut()
@@ -156,4 +187,59 @@ pub async fn read(
     Ok(
         json!({"providers":providers,"as_of":chrono::Utc::now().to_rfc3339(),"scope":"已收录社交动态；私聊数据来自 Chatlog 归档摘要","profile_id":profile}),
     )
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn post_counts_preserve_dashboard_and_ranking_semantics(pool: PgPool) {
+    let person = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO crm.profiles(id,profile_type,display_name) VALUES($1,'person','Synthetic')",
+    )
+    .bind(person)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO crm.timeline_events(id,provider,object_id,profile_id,event_type,external_id,content,content_hash,version,status)
+           VALUES(gen_random_uuid(),'wechat',gen_random_uuid(),$1,'post','a','{"like_count":2,"comment_count":"3"}','x',1,'active'),
+                 (gen_random_uuid(),'wechat',gen_random_uuid(),$1,'post','b','{"comment_count":7}','y',1,'deleted')"#,
+    )
+    .bind(person)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let all = read(&pool, None, None, false).await.unwrap();
+    let counts = &all["providers"]["wechat"];
+    assert_eq!(counts["likes"], 2);
+    assert_eq!(counts["comments"], 7);
+    assert_eq!(counts["leaders"][0]["value"], 12);
+    let current = read(&pool, Some(person), Some("wechat"), true)
+        .await
+        .unwrap();
+    assert_eq!(current["providers"]["wechat"]["posts"], 1);
+    assert_eq!(current["providers"]["wechat"]["comments"], 0);
+
+    sqlx::query(r#"UPDATE crm.timeline_events SET content='{"like_count":null,"comment_count":9}' WHERE external_id='a'"#)
+        .execute(&pool).await.unwrap();
+    let changed = read(&pool, Some(person), None, false).await.unwrap();
+    assert_eq!(changed["providers"]["wechat"]["leaders"][0]["value"], 16);
+    sqlx::query("UPDATE crm.timeline_events SET event_type='story' WHERE external_id='a'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM crm.timeline_events WHERE external_id='b'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM crm.social_post_counts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+    sqlx::query("UPDATE crm.timeline_events SET event_type='post' WHERE external_id='a'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let restored = read(&pool, None, None, false).await.unwrap();
+    assert_eq!(restored["providers"]["wechat"]["comments"], 9);
 }

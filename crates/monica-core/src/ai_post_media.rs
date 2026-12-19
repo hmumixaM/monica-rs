@@ -107,7 +107,7 @@ pub async fn enqueue_import(
     if read {
         return Ok(None);
     }
-    let job = super::enqueue_in_tx(tx, "ai.post_media", &id.to_string()).await?;
+    let job = super::enqueue_in_tx(tx, "ai.post_media", &id.to_string(), false).await?;
     sqlx::query("UPDATE crm.ai_jobs SET input=input||'{\"ingested\":true}'::jsonb WHERE id=$1 AND status='queued'")
         .bind(job).execute(&mut **tx).await?;
     Ok(Some(job))

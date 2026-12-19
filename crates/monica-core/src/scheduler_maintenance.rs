@@ -65,11 +65,14 @@ pub(super) async fn run(shared: Arc<Shared>) -> Result<()> {
                 if shared.media.is_some()
                     && crate::ai::configured_provider(&shared.background, shared.credentials.as_ref()).await?.is_some()
                 {
-                    if schedule_at.elapsed() >= SCHEDULE_EVERY {
+                    // Discover due summaries on the schedule tick. Dispatch,
+                    // ingestion and already queued jobs keep their normal pace.
+                    let scheduled = schedule_at.elapsed() >= SCHEDULE_EVERY;
+                    if scheduled {
                         crate::ai::schedule_due(&shared.background).await?;
                         schedule_at = Instant::now();
                     }
-                    crate::ai::prepare(&shared.background).await?;
+                    crate::ai::prepare(&shared.background, scheduled).await?;
                 }
                 Ok::<_, anyhow::Error>(())
             }.await;

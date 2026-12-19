@@ -62,6 +62,69 @@ async fn person(pool: &PgPool) -> Uuid {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn automatic_planning_respects_exhausted_attempts_and_manual_refresh(pool: PgPool) {
+    let id = person(&pool).await;
+    sqlx::query("INSERT INTO crm.memory_heads(profile_id) VALUES($1)")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let job = ai::enqueue(&pool, "ai.profile", &id.to_string())
+        .await
+        .unwrap();
+    let exhaust = || async {
+        sqlx::query("UPDATE crm.ai_jobs SET status='failed',attempts=3,completed_at=now(),error='fixture' WHERE id=$1")
+            .bind(job).execute(&pool).await.unwrap();
+    };
+    let state = || async {
+        sqlx::query_as::<_, (String, i32)>("SELECT status,attempts FROM crm.ai_jobs WHERE id=$1")
+            .bind(job)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+
+    exhaust().await;
+    ai::memory::enqueue_pending(&pool).await.unwrap();
+    assert_eq!(state().await, ("failed".into(), 3));
+    ai::enqueue_dispatch(&pool, "ai.profiles", "2026-12-13", false)
+        .await
+        .unwrap();
+    assert!(ai::dispatch_one(&pool).await.unwrap());
+    assert_eq!(state().await, ("failed".into(), 3));
+
+    // The settings page can explicitly restart the same completed sweep.
+    ai::enqueue_dispatch(&pool, "ai.profiles", "2026-12-13", true)
+        .await
+        .unwrap();
+    assert!(ai::dispatch_one(&pool).await.unwrap());
+    assert_eq!(state().await, ("queued".into(), 0));
+
+    exhaust().await;
+    sqlx::query("UPDATE crm.memory_heads SET updated_at=now()-interval '2 days'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE crm.ai_jobs SET completed_at=now()-interval '25 hours' WHERE id=$1")
+        .bind(job)
+        .execute(&pool)
+        .await
+        .unwrap();
+    ai::memory::enqueue_pending(&pool).await.unwrap();
+    assert_eq!(state().await, ("queued".into(), 0));
+
+    exhaust().await;
+    sqlx::query("UPDATE crm.ai_settings SET model='replacement-model'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    ai::memory::enqueue_pending(&pool).await.unwrap();
+    let replacement = ai::claim(&pool).await.unwrap().unwrap();
+    assert_ne!(replacement.id, job);
+    assert_eq!(replacement.model, "replacement-model");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn post_media_requires_real_image_evidence_and_preserves_the_image_role(pool: PgPool) {
     person(&pool).await;
     let post = Uuid::new_v4();

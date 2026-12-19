@@ -264,8 +264,12 @@ pub async fn snapshot(
 }
 
 pub async fn enqueue(pool: &PgPool, kind: &str, subject: &str) -> Result<Uuid> {
+    enqueue_request(pool, kind, subject, true).await
+}
+
+async fn enqueue_request(pool: &PgPool, kind: &str, subject: &str, manual: bool) -> Result<Uuid> {
     let mut tx = pool.begin().await?;
-    let id = enqueue_in_tx(&mut tx, kind, subject).await?;
+    let id = enqueue_in_tx(&mut tx, kind, subject, manual).await?;
     tx.commit().await?;
     Ok(id)
 }
@@ -274,12 +278,32 @@ pub(crate) async fn enqueue_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     kind: &str,
     subject: &str,
+    manual: bool,
 ) -> Result<Uuid> {
     let data = snapshot(tx, kind, subject).await?;
     // Sweeps re-enqueue every subject. Most are unchanged and already have
     // their job, so they must not rewrite it or take its row lock.
-    let current:Option<Uuid>=sqlx::query_scalar("SELECT j.id FROM crm.ai_jobs j JOIN crm.ai_subject_heads h ON h.kind=j.kind AND h.subject=j.subject AND h.job_id=j.id WHERE j.kind=$1 AND j.subject=$2 AND j.model=$3 AND j.input_hash=$4 AND (j.status IN ('queued','running') OR (j.status='complete' AND EXISTS(SELECT 1 FROM crm.ai_outputs o WHERE o.kind=j.kind AND o.subject=j.subject AND o.input_hash=j.input_hash)))")
-        .bind(kind).bind(subject).bind(&data.model).bind(&data.hash).fetch_optional(&mut **tx).await?;
+    // A scheduled sweep must not reset the attempt budget on every pass.
+    // Only the exact failed input is cooling down. New snapshots and explicit
+    // requests are immediately eligible.
+    let current: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT j.id FROM crm.ai_jobs j
+           JOIN crm.ai_subject_heads h ON h.kind=j.kind AND h.subject=j.subject AND h.job_id=j.id
+           WHERE j.kind=$1 AND j.subject=$2 AND j.model=$3 AND j.input_hash=$4 AND (
+            j.status IN ('queued','running')
+            OR (j.status='complete' AND EXISTS(SELECT 1 FROM crm.ai_outputs o
+                WHERE o.kind=j.kind AND o.subject=j.subject AND o.input_hash=j.input_hash))
+            OR (NOT $5 AND j.status='failed' AND j.attempts>=$6
+                AND j.completed_at>now()-interval '24 hours'))"#,
+    )
+    .bind(kind)
+    .bind(subject)
+    .bind(&data.model)
+    .bind(&data.hash)
+    .bind(manual)
+    .bind(MAX_ATTEMPTS)
+    .fetch_optional(&mut **tx)
+    .await?;
     if let Some(id) = current {
         return Ok(id);
     }
@@ -1003,10 +1027,12 @@ pub async fn run_configured(
 }
 
 /// Turn one dispatch page and newly ready inputs into durable model jobs.
-pub async fn prepare(pool: &PgPool) -> Result<()> {
+pub async fn prepare(pool: &PgPool, check_profiles: bool) -> Result<()> {
     dispatch_one(pool).await?;
     mail::enqueue_pending(pool).await?;
-    memory::enqueue_pending(pool).await?;
+    if check_profiles {
+        memory::enqueue_pending(pool).await?;
+    }
     week_window::enqueue_pending(pool).await
 }
 
@@ -1099,7 +1125,7 @@ pub async fn enqueue_dispatch(
     } else {
         period.parse::<NaiveDate>()?;
     }
-    Ok(sqlx::query_scalar("INSERT INTO crm.ai_dispatches(id,kind,period) VALUES($1,$2,$3) ON CONFLICT(kind,period) DO UPDATE SET status=CASE WHEN $4 AND ai_dispatches.status='complete' THEN 'queued' ELSE ai_dispatches.status END,cursor=CASE WHEN $4 AND ai_dispatches.status='complete' THEN NULL ELSE ai_dispatches.cursor END RETURNING id").bind(Uuid::new_v4()).bind(kind).bind(period).bind(refresh).fetch_one(pool).await?)
+    Ok(sqlx::query_scalar("INSERT INTO crm.ai_dispatches(id,kind,period,manual_refresh) VALUES($1,$2,$3,$4) ON CONFLICT(kind,period) DO UPDATE SET manual_refresh=ai_dispatches.manual_refresh OR $4,status=CASE WHEN $4 AND ai_dispatches.status='complete' THEN 'queued' ELSE ai_dispatches.status END,cursor=CASE WHEN $4 AND ai_dispatches.status='complete' THEN NULL ELSE ai_dispatches.cursor END RETURNING id").bind(Uuid::new_v4()).bind(kind).bind(period).bind(refresh).fetch_one(pool).await?)
 }
 /// Schedules whose jobs are the same whatever the period: a newer period only
 /// repeats the sweep that is still running.
@@ -1137,6 +1163,7 @@ pub async fn dispatch_one(pool: &PgPool) -> Result<bool> {
     let kind: String = row.get("kind");
     let period: String = row.get("period");
     let cursor: Option<String> = row.get("cursor");
+    let manual: bool = row.get("manual_refresh");
     let mut sweep = None;
     let (child,subjects):(String,Vec<String>)=match kind.as_str(){
         "ai.digest"=>{let week=period.parse::<NaiveDate>()?-chrono::Duration::days(7);(kind.clone(),if cursor.is_none(){vec![week.to_string()]}else{vec![]})},
@@ -1158,7 +1185,7 @@ pub async fn dispatch_one(pool: &PgPool) -> Result<bool> {
     };
     let mut errors = 0i64;
     for subject in &subjects {
-        if let Err(error) = enqueue(pool, &child, subject).await {
+        if let Err(error) = enqueue_request(pool, &child, subject, manual).await {
             if matches!(child.as_str(), "ai.person_week" | "ai.digest")
                 && error.to_string() == week_window::CONTEXT_PENDING
             {

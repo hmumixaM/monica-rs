@@ -7,7 +7,6 @@ use uuid::Uuid;
 /// committed together, so a crash never acknowledges an unrecorded dependency.
 pub async fn consume_imports(pool: &PgPool) -> Result<usize> {
     let mut tx = pool.begin().await?;
-    sqlx::query("INSERT INTO crm.media_import_progress(batch_id) SELECT id FROM crm.import_batches b WHERE NOT EXISTS(SELECT 1 FROM crm.media_import_progress p WHERE p.batch_id=b.id) ORDER BY received_at LIMIT 25 ON CONFLICT DO NOTHING").execute(&mut *tx).await?;
     let row=sqlx::query("SELECT p.batch_id,p.media_offset,p.raw_offset,b.source,i.payload FROM crm.media_import_progress p JOIN crm.import_batches b ON b.id=p.batch_id JOIN crm.import_batch_inputs i ON i.batch_id=b.id WHERE NOT p.complete ORDER BY p.updated_at,p.batch_id FOR UPDATE OF p SKIP LOCKED LIMIT 1").fetch_optional(&mut *tx).await?;
     let Some(row) = row else {
         tx.commit().await?;

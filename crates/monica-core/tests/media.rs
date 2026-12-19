@@ -184,6 +184,16 @@ async fn manifest_receipts_are_durable_bounded_and_wait_for_real_source(pool: Pg
     let receipt = monica_core::imports::receive(&mut tx, &batch, "fixture-hash")
         .await
         .unwrap();
+    // Workers never have to scan history to discover a new receipt.
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT NOT complete FROM crm.media_import_progress WHERE batch_id=$1"
+        )
+        .bind(receipt)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+    );
     tx.commit().await.unwrap();
     assert_eq!(media::consume_imports(&pool).await.unwrap(), 100);
     assert_eq!(media::consume_imports(&pool).await.unwrap(), 6);
