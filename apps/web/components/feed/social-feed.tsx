@@ -1,9 +1,9 @@
 "use client";
 
 import { usePathname, useRouter, useSearchParams } from "../../src/router/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { fetchJson } from "../../lib/queries";
+import { fetchJson, useTimelineEvent } from "../../lib/queries";
 
 import { monthLabel } from "../../lib/months";
 import { ButtonLink, Button } from "../ui/button";
@@ -56,11 +56,13 @@ export function SocialFeed({ profileId, preview, sticky = false, title }: { prof
     const next = new URLSearchParams(search);
     if (value && value !== "all") next.set(name, value); else next.delete(name);
     if (name === "provider" && value !== "instagram") next.delete("event_type");
+    replaceFilters(next);
+  }
+  function replaceFilters(next: URLSearchParams) {
     next.delete("event");
     router.replace(`${pathname}${next.size ? `?${next}` : ""}`, { scroll: false });
   }
-  const [selected, setSelected] = useState<{ event: FeedEvent; origin: HTMLElement | null } | null>(null);
-  const [deepLinkError, setDeepLinkError] = useState('');
+  const [selected, setSelected] = useState<{ event: FeedEvent; origin: HTMLElement | null; playVideo?: boolean } | null>(null);
   const pageSize = preview ?? 24;
   const feed = useInfiniteQuery({
     queryKey: ['feed', profileId, provider, eventType, month, pageSize],
@@ -78,7 +80,10 @@ export function SocialFeed({ profileId, preview, sticky = false, title }: { prof
       }
       return fetchJson<FeedEvent[]>(`/api/v1/timeline?${params}`, { signal });
     },
-    getNextPageParam: page => page.length === pageSize ? page.at(-1)?.cursor : undefined,
+    getNextPageParam: (page, _pages, _cursor, cursors) => {
+      const next = page.length === pageSize ? page.at(-1)?.cursor : undefined;
+      return next && !cursors.includes(next) ? next : undefined;
+    },
   });
   const events = useMemo(() => {
     const seen = new Set<string>();
@@ -86,20 +91,18 @@ export function SocialFeed({ profileId, preview, sticky = false, title }: { prof
   }, [feed.data]);
   const loading = feed.isFetching;
   const more = feed.hasNextPage;
-  const error = feed.isError ? '动态加载失败，请重试。' : deepLinkError;
-  const load = (cursor?: string) => cursor ? feed.fetchNextPage() : feed.refetch();
   const eventId = search.get('event');
-  useEffect(() => {
-    setDeepLinkError('');
-    if (!eventId) return;
-    const target = events.find(event => event.id === eventId);
-    if (target) { setSelected({ event: target, origin: null }); return; }
-    const controller = new AbortController();
-    void fetchJson<FeedEvent & { profile_display_name?: string }>(`/api/v1/timeline/${encodeURIComponent(eventId)}`, { signal: controller.signal })
-      .then(event => setSelected({ event: { ...event, profile_name: event.profile_display_name, media: event.media || [] }, origin: null }))
-      .catch(() => { if (!controller.signal.aborted) setDeepLinkError('引用的动态暂时无法读取。'); });
-    return () => controller.abort();
-  }, [eventId, events]);
+  const target = eventId ? events.find(event => event.id === eventId) : undefined;
+  const deepLink = useTimelineEvent<FeedEvent & { profile_display_name?: string }>(target ? undefined : eventId || undefined);
+  const feedError = feed.isError && !feed.isFetchNextPageError;
+  const error = feedError ? '动态加载失败，请重试。' : deepLink.isError ? '引用的动态暂时无法读取。' : '';
+  function closeEvent() {
+    setSelected(null);
+    if (eventId) replaceFilters(new URLSearchParams(search));
+  }
+  const linked = target ?? (deepLink.data && { ...deepLink.data,
+    profile_name: deepLink.data.profile_display_name ?? deepLink.data.profile_name, media: deepLink.data.media || [] });
+  const current = selected ?? (linked && { event: linked, origin: null });
   const fullParams = new URLSearchParams();
   if (profileId) fullParams.set("tab", "timeline");
   if (provider !== "all") fullParams.set("provider", provider);
@@ -119,16 +122,16 @@ export function SocialFeed({ profileId, preview, sticky = false, title }: { prof
         <option value="">全部月份</option>
         {recentMonths(month).map((value) => <option key={value} value={value}>{monthLabel(value)}</option>)}
       </Select>}    </div>
-    {error && <p role="alert" className={styles.status}>{error} <Button size="sm" onClick={() => void load(events.at(-1)?.cursor)}>重试</Button></p>}
+    {error && <p role="alert" className={styles.status}>{error} <Button size="sm" onClick={() => void (feedError ? feed.refetch() : deepLink.refetch())}>重试</Button></p>}
     <Masonry columns={preview ? "compact" : undefined}>
-      {events.map((event) => <FeedCard key={event.id} event={event} onOpen={(item, origin) => setSelected({ event: item, origin })} />)}
+      {events.map((event) => <FeedCard key={event.id} event={event} onOpen={(item, origin, playVideo) => setSelected({ event: item, origin, playVideo })} />)}
     </Masonry>
-    {loading && <p className={styles.status} role="status">正在读取动态…</p>}
+    {loading && !events.length && <p className={styles.status} role="status">正在读取动态…</p>}
     {!loading && !events.length && !error && <p className={styles.status}>此来源暂无已收录的动态。</p>}
     {more && (preview
       ? <div className={styles.more}><ButtonLink variant="ghost" href={fullHref}>查看全部动态</ButtonLink></div>
-      : <LoadMore cursor={events.at(-1)?.cursor ?? ""} busy={loading} error={!!error}
-          onLoad={() => void load(events.at(-1)?.cursor)} />)}
-    {selected && <EventDialog key={selected.event.id} event={selected.event} origin={selected.origin} onClose={() => setSelected(null)} />}
+      : <LoadMore cursor={feed.data?.pages.at(-1)?.at(-1)?.cursor ?? ""} busy={loading} error={feed.isFetchNextPageError}
+          prefetchScreens={2} onLoad={() => void feed.fetchNextPage({ cancelRefetch: false })} />)}
+    {current && <EventDialog key={current.event.id} {...current} onClose={closeEvent} />}
   </section>;
 }

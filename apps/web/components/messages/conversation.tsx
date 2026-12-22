@@ -131,7 +131,7 @@ export function Conversation({ profileId, conversationId, counterpartId, heading
               if (!src) return null;
               return <div key={item.id}>
                 {item.media_type.startsWith("image/") ? <a href={src} target="_blank" rel="noreferrer"><img src={src} alt={item.file_name || "消息图片"} loading="lazy" decoding="async" /></a>
-                  : item.media_type.startsWith("video/") ? <video src={src} controls preload="none" aria-label={item.file_name || "消息视频"} />
+                  : item.media_type.startsWith("video/") ? <video src={src} controls playsInline preload="none" aria-label={item.file_name || "消息视频"} />
                   : item.media_type.startsWith("audio/") ? <audio src={src} controls preload="none" aria-label={item.file_name || "消息语音"} /> : null}
                 <a href={src} target="_blank" rel="noreferrer">{item.file_name || "打开附件"} · {Math.ceil(item.byte_length / 1024)} KB</a>
               </div>;

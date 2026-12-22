@@ -27,6 +27,60 @@ async function feed(page: Page, media: FeedMedia[] = event.media, item = event) 
   await page.goto('/timeline');
 }
 
+test('only tapping the video cover starts inline playback, even when a post has a source link', async ({page}) => {
+  const item = {...event, shared_link: {url: 'https://example.org/video', title: '视频来源', kind: 'video'},
+    interactions: [{id: 'reply', interaction_type: 'comment', media: [{id: ids[1], media_type: 'video/mp4'}]}]};
+  await page.addInitScript(() => {
+    // Count playback requests independently of codec support in the test browser.
+    HTMLMediaElement.prototype.play = async function() { this.dataset.started = 'yes'; };
+  });
+  await feed(page, [{...event.media[0], media_type: 'video/mp4', thumbnail_id: ids[1]}, event.media[2]], item);
+  const thumb = page.locator('article [data-thumb]');
+  await expect(thumb).toContainText('1 图 · 1 视频');
+  await thumb.click();
+  const dialog = page.getByRole('dialog', {name: '动态详情'});
+  const video = dialog.getByLabel('动态视频 1');
+  await expect(video).toHaveAttribute('src', '/api/v1/media/' + ids[0]);
+  await expect(video).toHaveAttribute('data-started', 'yes');
+  expect(await video.evaluate(v => v.playsInline && v.controls && !v.closest('a'))).toBe(true);
+  await expect(dialog.getByLabel('评论视频 1')).toHaveAttribute('playsinline', '');
+  await expect(dialog.locator('a video')).toHaveCount(0);
+  await expect(dialog.getByRole('link', {name: '查看原图 2'})).toBeVisible();
+  await expect(dialog.getByRole('link', {name: /视频来源/})).toHaveAttribute('href', item.shared_link.url);
+  await dialog.getByRole('button', {name: '关闭动态详情'}).click();
+  await page.locator('article').getByText(event.summary).click();
+  await expect(video).toBeVisible();
+  await expect(video).not.toHaveAttribute('data-started', 'yes');
+});
+
+test('mobile detail dismisses on a deliberate pull from the top or the bottom action', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await feed(page);
+  const thumb = page.locator('article [data-thumb]');
+  await expect(thumb).toContainText('3 张');
+  await thumb.click();
+  const dialog = page.getByRole('dialog', {name: '动态详情'});
+  await expect(dialog.locator('figcaption')).toHaveText(['1 / 3', '2 / 3', '3 / 3']);
+  const pull = (distance: number) => dialog.getByAltText('动态照片 1').evaluate((image, dy) => {
+    const start = {clientX: 100, clientY: 190};
+    image.dispatchEvent(Object.assign(new Event('touchstart', {bubbles: true}), {touches: [start]}));
+    image.dispatchEvent(Object.assign(new Event('touchend', {bubbles: true}), {
+      touches: [], changedTouches: [{...start, clientY: start.clientY + dy}],
+    }));
+  }, distance);
+  await pull(20);
+  await expect(dialog).toBeVisible();
+  await dialog.evaluate(d => { d.scrollTop = d.scrollHeight; });
+  await pull(140);
+  const dismiss = dialog.getByRole('button', {name: '收起动态'});
+  await expect(dismiss).toBeInViewport();
+  await dismiss.click();
+  await expect(dialog).toHaveCount(0);
+  await thumb.click();
+  await pull(140);
+  await expect(dialog).toHaveCount(0);
+});
+
 test('source slots remain visible and a failed thumbnail falls back to its registered original', async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
   await feed(page, [{media_type: 'image', ready: false}, {...event.media[0], thumbnail_id: '00000000-0000-4000-8000-999999999999'}]);
@@ -147,11 +201,12 @@ test('a shared video keeps its cover label and opens the original video link', a
   await page.goto('/timeline');
   await expect(page.locator('article')).toContainText('视频分享 · 朋友圈');
   await expect(page.locator('article')).toContainText('视频封面');
-  await page.locator('article header').click();
+  await page.locator('article [data-thumb]').click();
   const dialog=page.getByRole('dialog',{name:'动态详情'});
   await expect(dialog.getByRole('link',{name:/Source video title/})).toHaveAttribute('href',shared.url);
   await expect(dialog).toContainText('视频封面');
   await expect(dialog.locator('video')).toHaveCount(0);
+  await expect(dialog.locator('figure a')).toHaveCount(0);
   media[0] = {media_type:'image',source_media_type:'video',source_kind:'wechat_video_share',ready:false};
   await page.reload();
   await expect(page.locator('article')).toContainText('视频封面 · 暂时无法读取');
@@ -199,6 +254,11 @@ test('Moments details fill the media pane for photos and genuine Channels covers
   await expect(dialog.getByLabel('实况照片 1')).toHaveAttribute('src', `/api/v1/media/${ids[1]}`);
   await dialog.getByRole('button', {name: '查看静态图'}).click();
   await expect(dialog.getByAltText('动态照片 1')).toBeVisible();
+});
+
+test('a single photo is identified on the cover', async ({page}) => {
+  await feed(page, [event.media[0]]);
+  await expect(page.locator('article [data-thumb]')).toContainText('单图');
 });
 
 test('Instagram type filters survive reload, keep the month and clear on source change', async ({page}) => {

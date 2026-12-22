@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 
 import { localMediaUrl } from "../../lib/media";
 import styles from "./feed.module.css";
-import { type EventMetadata, type FeedMedia, isVideo, type SharedLink } from "./types";
+import { type EventMetadata, type FeedMedia, isVideo, type SharedLink, videoUrl } from "./types";
 
 export function FeedImage({ media, alt, original = false, zoomTarget = false }: { media: FeedMedia; alt: string; original?: boolean; zoomTarget?: boolean }) {
   const [failed, setFailed] = useState<string[]>([]);
@@ -30,12 +30,12 @@ export function VideoCover({ media }: { media?: FeedMedia }) {
   const hasPoster = !!poster && !failed;
   const channels = media?.source_kind === "wechat_channels";
   const shared = media?.source_kind === "wechat_video_share";
-  const coverOnly = !media?.id || !!media.media_type?.startsWith("image");
+  const playable = media && videoUrl(media);
   return <span className={styles.video} data-poster={hasPoster ? "" : undefined}
     style={hasPoster && media?.width && media?.height ? { aspectRatio: `${media.width}/${media.height}` } : undefined}>
     {hasPoster && <img src={poster} width={640} height={480} alt="视频缩略图" loading="lazy" onError={() => setFailed(true)} />}
-    <span className={styles.play}><Play size={26} fill="currentColor" aria-hidden="true" /></span>
-    <span className={styles.videoLabel}><strong>{channels ? "视频号" : shared ? "视频分享" : "视频"}</strong><small>{coverOnly ? "视频封面" : "点击查看"}</small></span>
+    {playable && <span className={styles.play}><Play size={26} fill="currentColor" aria-hidden="true" /></span>}
+    <span className={styles.videoLabel}>{!playable ? "视频封面" : channels ? "视频号" : shared ? "视频分享" : "视频"}</span>
   </span>;
 }
 

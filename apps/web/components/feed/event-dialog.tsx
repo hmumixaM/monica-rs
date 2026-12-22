@@ -1,12 +1,12 @@
 "use client";
 
-import { Heart, MessageCircle, X } from "lucide-react";
+import { ChevronDown, Heart, MessageCircle, X } from "lucide-react";
 import Link from "../../src/router/link";
-import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 
 import { localMediaUrl } from "../../lib/media";
-import { fetchJson } from "../../lib/queries";
+import { fetchJson, useTimelineEvent } from "../../lib/queries";
 import { recordText } from "../../lib/record-text";
 import { useZoomFrom } from "../../lib/zoom";
 import { PhotoPeople } from "../faces/photo-people";
@@ -16,41 +16,55 @@ import { Avatar, SourceMark } from "../ui/primitives";
 import { ChannelsInfo, EventAnnotations, FeedImage, SharedLinkCard, Unavailable } from "./feed-parts";
 import styles from "./feed.module.css";
 import { InstagramPostDetails } from "./instagram-post";
-import { type EventDetail, availableMedia, eventDate, eventKind, type FeedEvent, isVideo, type MediaReading, type SharedLink } from "./types";
+import { type EventDetail, availableMedia, eventDate, eventKind, type FeedEvent, galleryMedia, isVideo, type MediaReading, type SharedLink, videoUrl } from "./types";
 
 /** Post detail: photos on the left, text, places, tags and interactions on the right. Mounted only while open. */
-export function EventDialog({ event, origin, onClose }: { event: FeedEvent; origin: HTMLElement | null; onClose: () => void }) {
+export function EventDialog({ event, origin, playVideo, onClose }: {
+  event: FeedEvent; origin: HTMLElement | null; playVideo?: boolean; onClose: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [detail, setDetail] = useState<EventDetail | null>(null);
-  const [error, setError] = useState("");
+  const firstVideo = useRef<HTMLVideoElement>(null);
+  const pull = useRef<{ x: number; y: number } | null>(null);
+  const { data: detail, isError } = useTimelineEvent<EventDetail>(event.id);
   const [playingMotion, setPlayingMotion] = useState<number>();
   const close = useZoomFrom(dialog, origin);
 
-  useEffect(() => { dialog.current?.showModal(); }, []);
-  useEffect(() => {
-    const abort = new AbortController();
-    setDetail(null);
-    setError("");
-    fetch(`/api/v1/timeline/${event.id}`, { signal: abort.signal }).then(async (response) => {
-      if (!response.ok) throw new Error(String(response.status));
-      setDetail(await response.json());
-    }).catch((reason: Error) => { if (reason.name !== "AbortError") setError("详情加载失败，请关闭后重试。"); });
-    return () => abort.abort();
-  }, [event.id]);
+  useLayoutEffect(() => {
+    dialog.current?.showModal();
+    // Use the cover tap while the browser still has user activation. Native controls remain available.
+    if (playVideo) void firstVideo.current?.play().catch(() => {});
+  }, [playVideo]);
 
   const metadata = detail?.event_metadata || event.event_metadata;
   const media = detail?.media || event.media || [];
   const link = (detail?.content as { shared_link?: SharedLink } | undefined)?.shared_link || event.shared_link;
-  const photoMedia = link ? media.slice(1) : media;
+  const { items: photoMedia, preview } = galleryMedia(media, link);
   const body = recordText(detail?.content) || recordText(detail?.summary || event.summary);
   const interactions = detail?.interactions?.filter((item) => item.interaction_type !== "mention") ?? [];
   const hasPhotos = photoMedia.length > 0;
-  const ratio = media[0]?.width && media[0]?.height ? media[0].width / media[0].height
+  const ratio = photoMedia[0]?.width && photoMedia[0]?.height ? photoMedia[0].width / photoMedia[0].height
     : metadata?.event_type === "story" ? 9 / 16 : undefined;
 
   return <dialog ref={dialog} className={styles.detail} data-photos={hasPhotos ? "" : undefined} data-source={event.provider}
     style={ratio ? { "--photo-ratio": ratio } as CSSProperties : undefined} aria-label="动态详情" onClose={onClose}
     onCancel={(cancel) => { cancel.preventDefault(); close(); }}
+    onPlayCapture={e => {
+      for (const video of e.currentTarget.querySelectorAll("video")) if (video !== e.target) video.pause();
+    }}
+    onTouchStart={e => {
+      pull.current = null;
+      if (e.touches.length !== 1 || e.currentTarget.scrollTop > 0 || !matchMedia("(max-width: 720px)").matches
+        || (window.visualViewport?.scale ?? 1) > 1 || (e.target as Element).closest("video,button,summary,input,textarea,select")) return;
+      pull.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    }}
+    onTouchCancel={() => { pull.current = null; }}
+    onTouchEnd={e => {
+      const start = pull.current;
+      pull.current = null;
+      if (!start || e.currentTarget.scrollTop > 0 || e.touches.length) return;
+      const dy = e.changedTouches[0].clientY - start.y;
+      if (dy >= 88 && dy > 2 * Math.abs(e.changedTouches[0].clientX - start.x)) close();
+    }}
     onClick={(click) => { if (click.target === click.currentTarget) close(); }}>
     <header className={styles.detailHeader}>
       {event.profile_id ? <PersonLink className={styles.person} href={`/profiles/${event.profile_id}`}>
@@ -62,28 +76,31 @@ export function EventDialog({ event, origin, onClose }: { event: FeedEvent; orig
     {hasPhotos && <div className={styles.detailPhotos}>
       {photoMedia.map((item, index) => {
         const original = item.ready !== false ? localMediaUrl(item.id) : undefined;
+        const video = videoUrl(item);
         const motion = localMediaUrl(item.live_media_id);
         const playing = !!motion && playingMotion === index;
         return <figure key={item.id || index} className={styles.detailPhoto}>
-          {playing
-            ? <div className={styles.detailMotion}>
+          <div className={styles.detailFrame}>
+            {playing ?
               <video aria-label={`实况照片 ${index + 1}`} src={motion} poster={original} controls autoPlay playsInline
                 onEnded={() => setPlayingMotion(undefined)} />
-            </div>
-            : original ? <a href={original} target="_blank" rel="noreferrer" aria-label={`查看原图 ${index + 1}`}>
-              {item.media_type?.includes("video")
-                ? <video controls preload="metadata" src={original} poster={localMediaUrl(item.thumbnail_id)} data-zoom-target={index === 0 ? "" : undefined} />
-                : <FeedImage media={item} original alt={`动态照片 ${index + 1}`} zoomTarget={index === 0} />}
-            </a>
-            : <span><Unavailable>{`${isVideo(item) ? "视频" : "动态照片"} ${index + 1} · 暂时无法读取`}</Unavailable></span>}
+              : video ? <video aria-label={`动态视频 ${index + 1}`} ref={index === 0 ? firstVideo : undefined}
+                controls playsInline preload={index === 0 ? "metadata" : "none"} src={video} poster={localMediaUrl(item.thumbnail_id)}
+                data-zoom-target={index === 0 ? "" : undefined} />
+              : !original ? <Unavailable>{`${isVideo(item) ? "视频" : "动态照片"} ${index + 1} · 暂时无法读取`}</Unavailable>
+              : isVideo(item) ? <FeedImage media={item} original alt="视频封面" />
+              : <a href={original} target="_blank" rel="noreferrer" aria-label={`查看原图 ${index + 1}`}>
+                <FeedImage media={item} original alt={`动态照片 ${index + 1}`} zoomTarget={index === 0} />
+              </a>}
+          </div>
           {motion && <button type="button" className={styles.liveButton}
             onClick={() => setPlayingMotion(playing ? undefined : index)}>{playing ? "查看静态图" : "播放实况"}</button>}
-          <figcaption>图片 {index + 1}</figcaption>
+          {photoMedia.length > 1 && <figcaption className={styles.count}>{index + 1} / {photoMedia.length}</figcaption>}
         </figure>;
       })}
     </div>}
     <div className={styles.detailText}>
-      {link && <SharedLinkCard link={link} media={media[0]} />}
+      {link && <SharedLinkCard link={link} media={preview} />}
       {body && <p className={styles.body} data-post-body>{body}</p>}
       <ChannelsInfo media={media[0]} />
       {hasPhotos && <PhotoPeople mediaIds={availableMedia(media).flatMap((item) => !isVideo(item) && item.id && localMediaUrl(item.id) ? [item.id] : [])} />}
@@ -93,8 +110,8 @@ export function EventDialog({ event, origin, onClose }: { event: FeedEvent; orig
       {!!detail?.legacy_version_count && <LegacyVersions eventId={event.id} count={detail.legacy_version_count} />}
       {!!detail?.participants?.length && <div className={styles.participants}>{detail.participants.map((person) =>
         <Link key={person.id} href={`/profiles/${person.id}`}>{person.display_name}</Link>)}</div>}
-      {!detail && !error && <p className={styles.status} role="status">正在读取详情…</p>}
-      {error && <p role="alert">{error}</p>}
+      {!detail && !isError && <p className={styles.status} role="status">正在读取详情…</p>}
+      {isError && <p role="alert">详情加载失败，请关闭后重试。</p>}
       {interactions.length > 0 && <section className={styles.replies}>
         <h3>赞与评论</h3>
         {interactions.map((item) => <div key={item.id}>
@@ -102,15 +119,21 @@ export function EventDialog({ event, origin, onClose }: { event: FeedEvent; orig
           {item.author_profile_id ? <Link href={`/profiles/${item.author_profile_id}`}>{item.author_name || "查看联系人"}</Link> : <strong>{item.author_name || "用户"}</strong>}
           {item.content?.text && <span>{item.content.text}</span>}
           {!!item.media?.length && <div className={styles.commentPhotos}>
-            {(item.media || []).map((image, index) => image.ready !== false && localMediaUrl(image.id)
-              ? <a key={image.id} href={localMediaUrl(image.id)} target="_blank" rel="noreferrer" aria-label={`查看评论原图 ${index + 1}`}>
+            {item.media.map((image, index) => {
+              const video = videoUrl(image);
+              if (video) return <video key={image.id} aria-label={`评论视频 ${index + 1}`} src={video}
+                poster={localMediaUrl(image.thumbnail_id)} controls playsInline preload="none" />;
+              if (image.ready === false || !localMediaUrl(image.id)) return <span key={index} role="status">{isVideo(image) ? "评论视频" : "评论图片"}待下载</span>;
+              if (isVideo(image)) return <FeedImage key={image.id} media={image} original alt="视频封面" />;
+              return <a key={image.id} href={localMediaUrl(image.id)} target="_blank" rel="noreferrer" aria-label={`查看评论原图 ${index + 1}`}>
                 <FeedImage media={image} original alt={`评论图片 ${index + 1}`} />
-              </a>
-              : <span key={index} role="status">评论图片待下载</span>)}
+              </a>;
+            })}
           </div>}
         </div>)}
       </section>}
     </div>
+    <button type="button" className={styles.dismiss} onClick={close}><ChevronDown size={20} aria-hidden="true" />收起动态</button>
   </dialog>;
 }
 

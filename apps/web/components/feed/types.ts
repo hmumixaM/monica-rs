@@ -1,3 +1,4 @@
+import { localMediaUrl } from "../../lib/media";
 import type { InstagramPost } from "./instagram-post";
 
 export type FeedMedia = {
@@ -29,7 +30,17 @@ export type MediaReading = {
 
 export const FEED_SOURCES: Record<string, string> = { all: "全部", wechat: "微信", instagram: "Instagram", linkedin: "LinkedIn", manual: "活动" };
 
-export const isVideo = (media: FeedMedia) => (media.source_media_type || media.media_type || "").includes("video");
+// A video source can have only a JPEG poster in the archive.
+export const isVideo = (media: FeedMedia) => !!(media.media_type?.startsWith("video") || media.source_media_type?.startsWith("video"));
+export const videoUrl = (media: FeedMedia) => media.ready !== false && media.media_type?.startsWith("video") ? localMediaUrl(media.id) : undefined;
+
+/** Link previews are separate from the gallery. Video shares keep their media in the viewer. */
+export function galleryMedia(media: FeedMedia[], link?: SharedLink) {
+  if (!link || !media.length || isVideo(media[0])) return { items: media };
+  const [first, ...rest] = media;
+  if (link.kind === "video") return { items: [{ ...first, source_media_type: "video" }, ...rest] };
+  return { items: rest, preview: first };
+}
 
 // WeChat and Instagram record the posting minute; LinkedIn only gives relative ages ("2w"), so it keeps the day.
 const MINUTE_PRECISE = new Set(["wechat", "instagram"]);

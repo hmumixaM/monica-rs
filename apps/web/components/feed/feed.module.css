@@ -40,10 +40,15 @@
 }
 .photo {
   position: relative; display: block; inline-size: 100%; padding: 0; border: 0; background: var(--color-sunken); cursor: zoom-in;
+  &[data-playable] { cursor: pointer; }
   & img { inline-size: 100%; block-size: auto; }
 }
-.count { position: absolute; inset-block-start: 8px; inset-inline-end: 8px; display: inline-flex; align-items: center; gap: 4px;
-  padding: 2px 8px; border-radius: var(--radius-chip); background: rgb(10 12 16 / .62); color: #fff; font-size: 11px; font-weight: 600; }
+.count, .videoLabel {
+  position: absolute; display: inline-flex; align-items: center; gap: 5px; pointer-events: none;
+  padding: 4px 9px; border-radius: var(--radius-chip); background: rgb(10 12 16 / .76); color: #fff;
+  font-size: var(--text-xs); font-weight: 600; line-height: 1.5; font-variant-numeric: tabular-nums;
+}
+.count { inset-block-start: 10px; inset-inline-end: 10px; }
 /* On a narrow card the source label drops under the name instead of squeezing it. */
 .cardHeader { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px var(--space-2); padding: 10px 12px 0; min-inline-size: 0; }
 .person {
@@ -78,9 +83,7 @@ a.person:hover strong { text-decoration: underline; text-underline-offset: 3px; 
 }
 .play { position: relative; display: grid; place-items: center; inline-size: 52px; block-size: 52px; border-radius: 50%;
   background: rgb(10 12 16 / .55); color: #fff; backdrop-filter: blur(4px); }
-.videoLabel { position: absolute; inset-inline-start: 10px; inset-block-end: 8px; display: grid; color: #fff; text-shadow: 0 1px 2px rgb(0 0 0 / .5);
-  & strong { font-size: var(--text-xs); } & small { font-size: 11px; opacity: .8; } }
-.video[data-poster] .videoLabel small { display: none; }
+.videoLabel { inset-inline-start: 10px; inset-block-end: 10px; }
 
 .sharedLink {
   display: flex; align-items: center; gap: 10px; margin: 10px 12px 0; padding: 8px; min-inline-size: 0;
@@ -124,6 +127,7 @@ a.person:hover strong { text-decoration: underline; text-underline-offset: 3px; 
 .igLinks { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 
 /* Detail dialog: photos | text on wide screens, stacked on phones. */
+html:has(.detail[open]) { overflow: hidden; }
 .detail {
   inline-size: min(1180px, calc(100vw - 24px)); max-inline-size: none; block-size: min(88dvh, 860px); max-block-size: none;
   padding: 0; border: 0; border-radius: var(--radius-media); background: var(--color-surface); color: var(--color-text);
@@ -146,21 +150,20 @@ a.person:hover strong { text-decoration: underline; text-underline-offset: 3px; 
   display: grid; gap: 8px; min-inline-size: 0; min-block-size: 0; overflow: auto; overscroll-behavior: contain; padding: 8px;
   container-type: size; scroll-snap-type: y mandatory; scroll-padding: 8px;
   background: rgb(10 12 16 / .94);
-  /* Each photo is one panel tall, so it is always seen whole; more photos scroll one at a time. */
-  & a, & .detailMotion { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center;
-    block-size: calc(100cqb - 16px); min-block-size: 0; scroll-snap-align: start; }
-  & a, & .detailMotion { inline-size: 100%; }
+  & a { inline-size: 100%; block-size: 100%; }
   & .video { inline-size: 100%; block-size: 100%; min-block-size: 0; background: transparent; }
   & img, & video { inline-size: 100%; block-size: 100%; object-fit: contain; }
+}
+.detailFrame {
+  display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center;
+  block-size: 100cqb; min-block-size: 0;
+  & video { background: #0a0c10; }
 }
 .detailText { grid-area: text; display: flex; flex-direction: column; gap: var(--space-3); min-inline-size: 0; min-block-size: 0; overflow: auto; overscroll-behavior: contain;
   padding: 0 var(--space-5) var(--space-5);
   & .annotations, & .sharedLink, & .igBadge { padding: 0; margin: 0; font-size: var(--text-sm); } }
-.detailPhoto { position: relative; margin: 0; min-inline-size: 0; scroll-snap-align: start;
-  & > a { scroll-snap-align: none; }
-  & > span { display: grid; min-block-size: 180px; place-items: center; }
-  & figcaption { padding: var(--space-3); color: #e5e7eb; }
-}
+.detailPhoto { position: relative; margin: 0; min-inline-size: 0; scroll-snap-align: start; }
+.dismiss { display: none; }
 .liveButton {
   position: absolute; inset-block-start: 8px; inset-inline-start: 8px;
   padding: 6px 12px; border: 0; border-radius: var(--radius-chip);
@@ -186,7 +189,8 @@ a.person:hover strong { text-decoration: underline; text-underline-offset: 3px; 
   & span { color: var(--color-text-soft); overflow-wrap: anywhere; } }
 .commentPhotos { display: flex; flex-wrap: wrap; gap: 8px; inline-size: 100%;
   & a { display: block; max-inline-size: 100%; }
-  & img { display: block; inline-size: auto; block-size: auto; max-inline-size: 100%; max-block-size: 280px; object-fit: contain; border-radius: var(--radius-sm); } }
+  & .video { inline-size: 100%; }
+  & a img, & video { display: block; inline-size: auto; block-size: auto; max-inline-size: 100%; max-block-size: 280px; object-fit: contain; border-radius: var(--radius-sm); } }
 .reading { color: var(--color-text-faint); font-size: var(--text-xs); line-height: 1.6;
   & summary { inline-size: fit-content; cursor: pointer; }
   & summary:hover { color: var(--color-text-soft); }
@@ -202,18 +206,29 @@ a.person:hover strong { text-decoration: underline; text-underline-offset: 3px; 
   .sources[data-size="sm"] > button { min-block-size: 44px; min-inline-size: 44px; }
   .month { min-block-size: 44px; }
   .detail { inline-size: 100vw; block-size: 100dvh; max-block-size: none; margin: 0; border-radius: 0; }
-  .detail[open], .detail[open][data-photos] { display: block; overflow: auto; overscroll-behavior: contain; }
+  .detail[open], .detail[open][data-photos] {
+    display: flex; flex-direction: column; overflow: auto; overscroll-behavior: contain;
+    & > * { flex: none; }
+  }
   .detail:not([data-photos]) { inline-size: 100vw; block-size: 100dvh; max-block-size: none; }
   .detailPhotos, .detailText { overflow: visible; }
   .detailPhotos { padding: 0; background: var(--color-sunken); container-type: normal; scroll-snap-type: none; }
-  .detailPhotos a, .detailPhotos .detailMotion { block-size: auto; }
+  .detailPhotos a, .detailFrame { block-size: auto; }
   .detailPhotos .video { block-size: auto; min-block-size: 160px; max-block-size: 70dvh; }
   .detailPhotos .video img { block-size: 100%; }
   .detailPhotos img, .detailPhotos video { block-size: auto; max-block-size: 70dvh; }
-  .detailText { padding: var(--space-4); padding-block-end: calc(var(--space-6) + env(safe-area-inset-bottom)); }
+  .detailText { padding: var(--space-4); }
   .detailHeader { position: sticky; inset-block-start: 0; z-index: 1; padding: var(--space-3) var(--space-4);
     padding-block-start: max(var(--space-3), env(safe-area-inset-top)); background: var(--color-surface); border-block-end: 1px solid var(--color-rule); }
   .detailHeader .person { min-inline-size: 0; }
   .detailHeader .person small { white-space: normal; }
+  .detailHeader button, .liveButton { min-inline-size: 44px; min-block-size: 44px; }
+  .dismiss {
+    position: sticky; inset-block-end: 0; z-index: 1; margin-block-start: auto;
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    border: 0; border-block-start: 1px solid var(--color-rule); background: var(--color-surface);
+    padding: 12px 0 calc(12px + env(safe-area-inset-bottom)); color: var(--color-text); font-size: var(--text-sm); font-weight: 600;
+  }
+  .dismiss:active { background: var(--color-tint); }
 }
 @keyframes detail-in { from { opacity: 0; } }

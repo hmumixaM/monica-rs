@@ -35,7 +35,7 @@ export function AttachmentList({ items, onRemove }: { items: Attachment[]; onRem
   return <div className={styles.attachments}>
     {visual.length > 0 && <div className={styles.grid}>{visual.map((item) => <figure key={item.id}>
       {item.media_type.startsWith("video/")
-        ? <video controls preload="metadata" src={localMediaUrl(item.id)} />
+        ? <video controls playsInline preload="metadata" src={localMediaUrl(item.id)} />
         : <a href={localMediaUrl(item.id)} target="_blank" rel="noopener noreferrer" aria-label="查看照片原图"><img src={localMediaUrl(item.id)} alt="上传的照片" loading="lazy" /></a>}
       {onRemove && <button type="button" className={styles.remove} onClick={() => onRemove(item.id)} aria-label="移除附件" title="移除"><X size={13} /></button>}
     </figure>)}</div>}
