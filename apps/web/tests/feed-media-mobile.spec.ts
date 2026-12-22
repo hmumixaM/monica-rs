@@ -200,3 +200,27 @@ test('Moments details fill the media pane for photos and genuine Channels covers
   await dialog.getByRole('button', {name: '查看静态图'}).click();
   await expect(dialog.getByAltText('动态照片 1')).toBeVisible();
 });
+
+test('Instagram type filters survive reload, keep the month and clear on source change', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await feed(page);
+  await page.goto('/timeline?provider=instagram&month=2026-12');
+  const type = page.getByRole('group', {name: 'Instagram 内容类型'});
+  await expect(type.getByRole('button', {name: '全部'})).toHaveAttribute('aria-pressed', 'true');
+  for (const [label, kind] of [['Posts', 'post'], ['Stories', 'story']]) {
+    const request = page.waitForRequest(req => {
+      const url = new URL(req.url());
+      return url.pathname === '/api/v1/timeline' && url.searchParams.get('event_type') === kind;
+    });
+    await type.getByRole('button', {name: label}).click();
+    const params = new URL((await request).url()).searchParams;
+    expect(params.get('provider')).toBe('instagram');
+    expect(params.get('after')).toMatch(/^2026-12-01/);
+    await page.reload();
+    await expect(type.getByRole('button', {name: label})).toHaveAttribute('aria-pressed', 'true');
+  }
+  await page.getByRole('group', {name: '动态来源'}).getByRole('button', {name: '微信'}).click();
+  await expect(type).toHaveCount(0);
+  await expect(page).not.toHaveURL(/event_type=/);
+  await expect(page).toHaveURL(/month=2026-12/);
+});

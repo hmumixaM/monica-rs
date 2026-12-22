@@ -37,30 +37,39 @@ export function SocialFeed({ profileId, preview, sticky = false, title }: { prof
   const search = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  const [provider, setLocalProvider] = useState(search.get("provider") || "all");
+  const [localProvider, setLocalProvider] = useState("all");
+  const [localType, setLocalType] = useState("all");
+  const provider = preview ? localProvider : search.get("provider") || "all";
+  const requestedType = preview ? localType : search.get("event_type");
+  const eventType = provider === "instagram" && (requestedType === "post" || requestedType === "story") ? requestedType : "all";
   const month = search.get("month");
   // The full feed keeps its filters in the URL; a preview only filters itself.
-  function scope(name: "provider" | "month", value: string | null) {
+  function scope(name: "provider" | "month" | "event_type", value: string | null) {
+    if (preview) {
+      if (name === "provider") {
+        setLocalProvider(value || "all");
+        if (value !== "instagram") setLocalType("all");
+      }
+      if (name === "event_type") setLocalType(value || "all");
+      return;
+    }
     const next = new URLSearchParams(search);
     if (value && value !== "all") next.set(name, value); else next.delete(name);
+    if (name === "provider" && value !== "instagram") next.delete("event_type");
     next.delete("event");
     router.replace(`${pathname}${next.size ? `?${next}` : ""}`, { scroll: false });
   }
-  function setProvider(value: string) {
-    setLocalProvider(value);
-    if (!preview) scope("provider", value);
-  }
-  useEffect(() => { setLocalProvider(search.get("provider") || "all"); }, [search]);
   const [selected, setSelected] = useState<{ event: FeedEvent; origin: HTMLElement | null } | null>(null);
   const [deepLinkError, setDeepLinkError] = useState('');
   const pageSize = preview ?? 24;
   const feed = useInfiniteQuery({
-    queryKey: ['feed', profileId, provider, month, pageSize],
+    queryKey: ['feed', profileId, provider, eventType, month, pageSize],
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) => {
       const params = new URLSearchParams({ limit: String(pageSize) });
       if (profileId) params.set('profile_id', profileId);
       if (provider !== 'all') params.set('provider', provider);
+      if (eventType !== 'all') params.set('event_type', eventType);
       if (pageParam) params.set('cursor', pageParam);
       if (month && MONTH.test(month)) {
         const start = new Date(`${month}-01T00:00:00Z`);
@@ -91,13 +100,20 @@ export function SocialFeed({ profileId, preview, sticky = false, title }: { prof
       .catch(() => { if (!controller.signal.aborted) setDeepLinkError('引用的动态暂时无法读取。'); });
     return () => controller.abort();
   }, [eventId, events]);
-  const fullHref = profileId ? `/profiles/${profileId}?tab=timeline` : "/timeline";
+  const fullParams = new URLSearchParams();
+  if (profileId) fullParams.set("tab", "timeline");
+  if (provider !== "all") fullParams.set("provider", provider);
+  if (eventType !== "all") fullParams.set("event_type", eventType);
+  const fullHref = (profileId ? `/profiles/${profileId}` : "/timeline") + (fullParams.size ? `?${fullParams}` : "");
 
   return <section className={styles.feed} id="timeline" aria-label={title ?? "动态"} data-preview={preview ? "" : undefined}>
     <div className={styles.toolbar} data-sticky={sticky ? "" : undefined}>
       {title && <h2>{title}</h2>}
-      <Segmented label="动态来源" size="sm" className={styles.sources} value={provider} onChange={setProvider}
+      <Segmented label="动态来源" size="sm" className={styles.sources} value={provider} onChange={value => scope("provider", value)}
         options={Object.entries(FEED_SOURCES).map(([value, label]) => ({ value, label }))} />
+      {provider === "instagram" && <Segmented label="Instagram 内容类型" size="sm" className={styles.sources}
+        value={eventType} onChange={value => scope("event_type", value)}
+        options={[{value: "all", label: "全部"}, {value: "post", label: "Posts"}, {value: "story", label: "Stories"}]} />}
       {!preview && <Select aria-label="只看某个月" className={styles.month} value={month && MONTH.test(month) ? month : ""}
         onChange={(event) => scope("month", event.target.value || null)}>
         <option value="">全部月份</option>

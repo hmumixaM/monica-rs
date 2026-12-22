@@ -37,6 +37,7 @@ struct Filter {
     limit: Option<i64>,
     media: Option<String>,
     posts_only: Option<bool>,
+    event_type: Option<String>,
 }
 async fn list(
     State(s): State<AppState>,
@@ -45,6 +46,11 @@ async fn list(
 ) -> Result<Json<Value>> {
     user(&s, &h).await?;
     if q.media.as_deref().is_some_and(|v| v != "ready") {
+        return Err(invalid());
+    }
+    if let Some(kind) = q.event_type.as_deref()
+        && (q.provider.as_deref() != Some("instagram") || !matches!(kind, "post" | "story"))
+    {
         return Err(invalid());
     }
     for stamp in [&q.before, &q.after].into_iter().flatten() {
@@ -70,6 +76,7 @@ WHERE e.status<>'deleted' AND ($1::uuid IS NULL OR e.profile_id=$1 OR (e.provide
 AND ($2::text IS NULL OR e.provider=$2) AND ($3::timestamptz IS NULL OR e.occurred_at<$3::timestamptz)
 AND ($4::timestamptz IS NULL OR e.occurred_at>=$4::timestamptz)
 AND ($5::uuid IS NULL OR CASE WHEN $6::timestamptz IS NULL THEN e.occurred_at IS NULL AND e.id<$5 ELSE e.occurred_at<$6::timestamptz OR e.occurred_at IS NULL OR (e.occurred_at=$6::timestamptz AND e.id<$5) END)
+AND ($9::text IS NULL OR e.event_type=$9)
 AND (NOT $7 OR EXISTS(SELECT 1 FROM crm.media_links l JOIN crm.media_assets m ON m.id=l.media_id WHERE l.entity_id=e.id AND (e.provider<>'manual' OR m.media_type LIKE 'image/%' OR m.media_type LIKE 'video/%'))) ORDER BY e.occurred_at DESC NULLS LAST,e.id DESC LIMIT $8
 
 )
@@ -106,6 +113,7 @@ ORDER BY e.occurred_at DESC NULLS LAST,e.id DESC
         .bind(at)
         .bind(q.media.is_some())
         .bind(q.limit.unwrap_or(50).clamp(1, 100))
+        .bind(q.event_type)
         .fetch_all(&s.pool)
         .await?;
     let mut rows = rows;
@@ -1178,5 +1186,21 @@ mod read_tests {
                 missing_date.to_string()
             ]
         );
+
+        // The newer story must not consume the first slot of a posts-only page.
+        sqlx::query("UPDATE crm.timeline_events SET event_type='story' WHERE id=$1")
+            .bind(newest)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let instagram = format!("/api/v1/timeline?profile_id={person}&provider=instagram");
+        let stories = page(&router, &format!("{instagram}&event_type=story")).await;
+        assert_eq!(ids(&stories), [newest.to_string()]);
+        let posts = format!("{instagram}&event_type=post&limit=1");
+        let first = page(&router, &posts).await;
+        assert_eq!(ids(&first), [oldest.to_string()]);
+        let cursor = first[0]["cursor"].as_str().unwrap();
+        let next = page(&router, &format!("{posts}&cursor={cursor}")).await;
+        assert_eq!(ids(&next), [missing_date.to_string()]);
     }
 }
