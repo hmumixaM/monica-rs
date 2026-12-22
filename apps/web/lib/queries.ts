@@ -171,9 +171,11 @@ export function useTimeline(filters: TimelineFilters = {}) {
 export function useTimelineEvent<T = unknown>(eventId: string | undefined) {
   return useQuery({
     queryKey: ["timeline-event", eventId ?? ""],
-    queryFn: () => fetchJson<T>(`/api/v1/timeline/${encodeURIComponent(eventId!)}`),
+    queryFn: ({ signal }) => fetchJson<T>(`/api/v1/timeline/${encodeURIComponent(eventId!)}`, { signal }),
     enabled: !!eventId,
-    staleTime: 10 * 60_000,
+    // Share a request while open, but refresh edits and newly available media on every reopen.
+    staleTime: 0,
+    gcTime: 0,
   });
 }
 

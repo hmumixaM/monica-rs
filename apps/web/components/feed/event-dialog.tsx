@@ -6,7 +6,7 @@ import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 
 import { localMediaUrl } from "../../lib/media";
-import { fetchJson, useTimelineEvent } from "../../lib/queries";
+import { fetchJson } from "../../lib/queries";
 import { recordText } from "../../lib/record-text";
 import { useZoomFrom } from "../../lib/zoom";
 import { PhotoPeople } from "../faces/photo-people";
@@ -19,13 +19,12 @@ import { InstagramPostDetails } from "./instagram-post";
 import { type EventDetail, availableMedia, eventDate, eventKind, type FeedEvent, galleryMedia, isVideo, type MediaReading, type SharedLink, videoUrl } from "./types";
 
 /** Post detail: photos on the left, text, places, tags and interactions on the right. Mounted only while open. */
-export function EventDialog({ event, origin, playVideo, onClose }: {
-  event: FeedEvent; origin: HTMLElement | null; playVideo?: boolean; onClose: () => void;
+export function EventDialog({ event, origin, playVideo, detail, isError, onClose }: {
+  event: FeedEvent; origin: HTMLElement | null; playVideo?: boolean; detail?: EventDetail; isError: boolean; onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const firstVideo = useRef<HTMLVideoElement>(null);
   const pull = useRef<{ x: number; y: number } | null>(null);
-  const { data: detail, isError } = useTimelineEvent<EventDetail>(event.id);
   const [playingMotion, setPlayingMotion] = useState<number>();
   const close = useZoomFrom(dialog, origin);
 

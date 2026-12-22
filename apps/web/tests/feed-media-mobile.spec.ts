@@ -256,9 +256,23 @@ test('Moments details fill the media pane for photos and genuine Channels covers
   await expect(dialog.getByAltText('动态照片 1')).toBeVisible();
 });
 
-test('a single photo is identified on the cover', async ({page}) => {
-  await feed(page, [event.media[0]]);
-  await expect(page.locator('article [data-thumb]')).toContainText('单图');
+test('reopening an edited post uses the new video cover and refreshes its detail', async ({page}) => {
+  await feed(page, [event.media[0]], {...event, provider: 'manual'});
+  const thumb = page.locator('article [data-thumb]');
+  await expect(thumb).toContainText('单图');
+  await thumb.click();
+  const dialog = page.getByRole('dialog', {name: '动态详情'});
+  await expect(dialog.locator('[data-post-body]')).toHaveText(event.summary);
+  await dialog.getByRole('button', {name: '关闭动态详情'}).click();
+
+  const updated = {...event, provider: 'manual', summary: '新视频', media: [{id: ids[1], media_type: 'video/mp4'}]};
+  await page.route('**/api/v1/timeline**', route => route.fulfill({json:
+    new URL(route.request().url()).pathname.endsWith('/timeline') ? [updated] : {...updated, content: {caption: '更新后的正文'}},
+  }));
+  await page.getByRole('group', {name: '动态来源'}).getByRole('button', {name: '活动'}).click();
+  await page.getByRole('button', {name: /^播放视频/}).click();
+  await expect(dialog.getByLabel('动态视频 1')).toHaveAttribute('src', '/api/v1/media/' + ids[1]);
+  await expect(dialog.locator('[data-post-body]')).toHaveText('更新后的正文');
 });
 
 test('Instagram type filters survive reload, keep the month and clear on source change', async ({page}) => {
@@ -283,4 +297,44 @@ test('Instagram type filters survive reload, keep the month and clear on source 
   await expect(type).toHaveCount(0);
   await expect(page).not.toHaveURL(/event_type=/);
   await expect(page).toHaveURL(/month=2026-12/);
+});
+
+test('timeline loads before the bottom, retries the same page and keeps a dismissed deep link closed', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  const media = [{id: '00000000-0000-4000-8000-000000000001', media_type: 'image/jpeg', width: 360, height: 360}];
+  const posts = Array.from({length: 24}, (_, i) => ({
+    id: `post-${i}`, title: `动态 ${i}`, provider: 'instagram', cursor: `cursor-${i}`, media,
+  }));
+  const cursors: string[] = [];
+  await page.route('**/api/v1/**', route => {
+    const {pathname, searchParams} = new URL(route.request().url());
+    if (pathname === '/api/v1/timeline') {
+      const cursor = searchParams.get('cursor');
+      if (!cursor) return route.fulfill({json: posts});
+      cursors.push(cursor);
+      if (cursors.length === 1) return route.fulfill({status: 400});
+      // A repeated end cursor must not trigger another round of automatic loading.
+      return route.fulfill({json: [{...posts[0], id: 'next', title: '下一页动态'}, ...posts.slice(1)]});
+    }
+    if (pathname === '/api/v1/timeline/post-0') return route.fulfill({json: posts[0]});
+    if (pathname.startsWith('/api/v1/media/')) return route.fulfill({
+      contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="360" height="360"/>',
+    });
+    return route.fulfill({json: {enabled: false, people: [], faces: []}});
+  });
+  const path = '/timeline?provider=instagram&event_type=post';
+  await page.goto(`${path}&event=post-0`);
+  await page.getByRole('button', {name: '关闭动态详情'}).click();
+  await expect(page).toHaveURL(path);
+  await expect(page.getByText('继续下滑加载更多')).toBeAttached();
+  expect(cursors).toEqual([]);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight - innerHeight * 2.5));
+  const retry = page.getByRole('button', {name: '重试加载'});
+  await expect(retry).toBeAttached();
+  expect(await retry.evaluate(button => button.getBoundingClientRect().top - innerHeight)).toBeGreaterThan(844);
+  await retry.click();
+  await expect(page.locator('article').getByText('下一页动态')).toBeAttached();
+  await expect(page.getByText('继续下滑加载更多')).toHaveCount(0);
+  await expect(page.getByRole('dialog', {name: '动态详情'})).toHaveCount(0);
+  expect(cursors).toEqual(['cursor-23', 'cursor-23']);
 });

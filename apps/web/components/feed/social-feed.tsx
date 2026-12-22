@@ -14,7 +14,7 @@ import { EventDialog } from "./event-dialog";
 import { FeedCard } from "./feed-card";
 import styles from "./feed.module.css";
 import { Masonry } from "./masonry";
-import { FEED_SOURCES, type FeedEvent } from "./types";
+import { FEED_SOURCES, type EventDetail, type FeedEvent } from "./types";
 
 const MONTH = /^\d{4}-\d{2}$/;
 const MONTH_CHOICES = 60;
@@ -93,16 +93,17 @@ export function SocialFeed({ profileId, preview, sticky = false, title }: { prof
   const more = feed.hasNextPage;
   const eventId = search.get('event');
   const target = eventId ? events.find(event => event.id === eventId) : undefined;
-  const deepLink = useTimelineEvent<FeedEvent & { profile_display_name?: string }>(target ? undefined : eventId || undefined);
+  const query = useTimelineEvent<FeedEvent & EventDetail & { profile_display_name?: string }>(selected?.event.id ?? eventId ?? undefined);
+  // Start playback from the tapped card while the current detail is in flight.
+  const detail = query.isFetchedAfterMount && query.isSuccess ? query.data : undefined;
+  const linked = target ?? (detail && { ...detail, profile_name: detail.profile_display_name ?? detail.profile_name, media: detail.media || [] });
+  const current = selected ?? (linked && { event: linked, origin: null });
   const feedError = feed.isError && !feed.isFetchNextPageError;
-  const error = feedError ? '动态加载失败，请重试。' : deepLink.isError ? '引用的动态暂时无法读取。' : '';
+  const error = feedError ? '动态加载失败，请重试。' : !current && query.isError ? '引用的动态暂时无法读取。' : '';
   function closeEvent() {
     setSelected(null);
     if (eventId) replaceFilters(new URLSearchParams(search));
   }
-  const linked = target ?? (deepLink.data && { ...deepLink.data,
-    profile_name: deepLink.data.profile_display_name ?? deepLink.data.profile_name, media: deepLink.data.media || [] });
-  const current = selected ?? (linked && { event: linked, origin: null });
   const fullParams = new URLSearchParams();
   if (profileId) fullParams.set("tab", "timeline");
   if (provider !== "all") fullParams.set("provider", provider);
@@ -122,7 +123,7 @@ export function SocialFeed({ profileId, preview, sticky = false, title }: { prof
         <option value="">全部月份</option>
         {recentMonths(month).map((value) => <option key={value} value={value}>{monthLabel(value)}</option>)}
       </Select>}    </div>
-    {error && <p role="alert" className={styles.status}>{error} <Button size="sm" onClick={() => void (feedError ? feed.refetch() : deepLink.refetch())}>重试</Button></p>}
+    {error && <p role="alert" className={styles.status}>{error} <Button size="sm" onClick={() => void (feedError ? feed.refetch() : query.refetch())}>重试</Button></p>}
     <Masonry columns={preview ? "compact" : undefined}>
       {events.map((event) => <FeedCard key={event.id} event={event} onOpen={(item, origin, playVideo) => setSelected({ event: item, origin, playVideo })} />)}
     </Masonry>
@@ -132,6 +133,6 @@ export function SocialFeed({ profileId, preview, sticky = false, title }: { prof
       ? <div className={styles.more}><ButtonLink variant="ghost" href={fullHref}>查看全部动态</ButtonLink></div>
       : <LoadMore cursor={feed.data?.pages.at(-1)?.at(-1)?.cursor ?? ""} busy={loading} error={feed.isFetchNextPageError}
           prefetchScreens={2} onLoad={() => void feed.fetchNextPage({ cancelRefetch: false })} />)}
-    {current && <EventDialog key={current.event.id} {...current} onClose={closeEvent} />}
+    {current && <EventDialog key={current.event.id} {...current} detail={detail} isError={query.isError} onClose={closeEvent} />}
   </section>;
 }
