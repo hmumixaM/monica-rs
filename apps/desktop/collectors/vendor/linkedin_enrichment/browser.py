@@ -7,6 +7,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from urllib.request import getproxies
 
 from playwright.async_api import (
     BrowserContext,
@@ -104,6 +105,31 @@ async def assert_access(
         raise AccessBlocked(signal, f"LinkedIn access safety signal: {signal.value}")
 
 
+def _system_proxy_option() -> dict[str, str] | None:
+    """Resolve an explicit env or OS system proxy for headless Chromium."""
+    proxies = getproxies()
+    server = (
+        os.environ.get("HTTPS_PROXY")
+        or os.environ.get("https_proxy")
+        or os.environ.get("HTTP_PROXY")
+        or os.environ.get("http_proxy")
+        or proxies.get("https")
+        or proxies.get("http")
+    )
+    if not server:
+        return None
+    proxy: dict[str, str] = {"server": server}
+    bypass_parts = ["localhost", "127.0.0.1", "::1"]
+    no_proxy = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or proxies.get("no")
+    if no_proxy:
+        for item in no_proxy.split(","):
+            cleaned = item.strip()
+            if cleaned and cleaned not in bypass_parts:
+                bypass_parts.append(cleaned)
+    proxy["bypass"] = ",".join(bypass_parts)
+    return proxy
+
+
 class PersistentChromium:
     """A user-data-dir context; authentication is never injected as a cookie."""
 
@@ -133,13 +159,18 @@ class PersistentChromium:
         self.user_data_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self.user_data_dir, 0o700)
         self._playwright = await async_playwright().start()
+        launch_options = dict(self.launch_options)
+        if "proxy" not in launch_options:
+            system_proxy = _system_proxy_option()
+            if system_proxy is not None:
+                launch_options["proxy"] = system_proxy
         self._context = await self._playwright.chromium.launch_persistent_context(
             str(self.user_data_dir),
             headless=self.headless,
             slow_mo=self.slow_mo,
             timeout=600_000,
             viewport={"width": 1440, "height": 1000},
-            **self.launch_options,
+            **launch_options,
         )
         self._context.set_default_timeout(120_000)
         self._context.set_default_navigation_timeout(180_000)

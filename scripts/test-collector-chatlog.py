@@ -123,5 +123,25 @@ class SnapshotTests(unittest.TestCase):
         try:r.step(self.frames.append)
         finally:r.close()
         self.assertEqual(len(self.frames[0]['batch']['records']),1);self.assertEqual(self.frames[0]['batch']['records'][0]['content']['direction'],'unknown');self.assertLess(len(json.dumps(self.frames[0]).encode()),4*1024*1024)
+    def test_publish_allows_empty_name2id_sentinel_while_rejecting_dangling_sender(self):
+        room='synthetic_notice@chatroom';table='Msg_'+hashlib.md5(room.encode()).hexdigest()
+        self.create('message/message_2.db','CREATE TABLE Name2Id(user_name TEXT);CREATE TABLE "'+table+'"(local_id INTEGER PRIMARY KEY,server_id INTEGER,create_time INTEGER,local_type INTEGER,real_sender_id INTEGER,message_content BLOB,compress_content BLOB);',[('INSERT INTO Name2Id VALUES(?)',[(room,),('',)]),('INSERT INTO "'+table+'" VALUES(?,?,?,?,?,?,?)',[(1,200,1767225600,10000,2,b'System notice',None)])])
+        frames=[]
+        for _ in range(10):
+            if not chatlog.publish(self.data,self.snapshots,'publish-sentinel',frames.append,bridge.atomic_document,bridge.load_json):
+                break
+            if frames:
+                frame=frames[-1]
+                bridge.atomic_document(self.data/frame['ack_path'],dict(receipt_id='22222222-2222-4222-8222-222222222222',page_sha256=frame['page_sha256']))
+        self.assertEqual(len(frames),1)
+        content=frames[0]['batch']['records'][0]['content']
+        self.assertEqual(content['source_gap'],'sender_reference_absent')
+        self.assertEqual(content['participants'],[])
+        self.assertEqual(content['direction'],'unknown')
+        self.messages([(1,201,1767225601,1,99,b'Dangling sender',None)])
+        with self.assertRaises(ValueError):
+            for _ in range(10):
+                if not chatlog.publish(self.data,self.snapshots,'publish-dangling',frames.append,bridge.atomic_document,bridge.load_json):
+                    break
 
 if __name__=='__main__':unittest.main()

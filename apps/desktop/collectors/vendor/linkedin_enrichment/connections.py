@@ -72,7 +72,12 @@ async def scrape_connections(
         )
         found: dict[str, Target] = {}
         stable_rounds = 0
-        for _ in range(max_scrolls + 1):
+        scroll_budget = (
+            min(max(max_scrolls, (expected // 5) + 20), 1_000)
+            if expected is not None
+            else max_scrolls
+        )
+        for _ in range(scroll_budget + 1):
             rows = await page.locator("main").evaluate(
                 """root => {
                   const rows = [];

@@ -84,7 +84,7 @@
       "file": "vendor/linkedin_enrichment/connections.py",
       "source": "linkedin-enrichment/src/linkedin_enrichment/connections.py",
       "sha256": "b1ebd4ad650117d9450866fff2f7f1b7b9e1e6d8fd4b812f0a0f5ca252529c25",
-      "bundled_sha256": "b1ebd4ad650117d9450866fff2f7f1b7b9e1e6d8fd4b812f0a0f5ca252529c25"
+      "bundled_sha256": "fa7d3ae226bc016fa136df08dd9b9c6fa94c4b2b4751a3bc868b437bcb8461c2"
     },
     {
       "file": "vendor/linkedin_enrichment/collector.py",
@@ -102,7 +102,7 @@
       "file": "vendor/linkedin_enrichment/browser.py",
       "source": "linkedin-collector-repair/browser.py",
       "sha256": "55d65687cd81a1ef183e70f15b5bec0c751de7f6549d2cb795b80dc1605be83e",
-      "bundled_sha256": "55d65687cd81a1ef183e70f15b5bec0c751de7f6549d2cb795b80dc1605be83e"
+      "bundled_sha256": "6a185bd4d29eb7dad13717bce9dbbd32d1967ce7e2e0088065cc615333941c4a"
     },
     {
       "file": "vendor/linkedin_enrichment/scrapers.py",
