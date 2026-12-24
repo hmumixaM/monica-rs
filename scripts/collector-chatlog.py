@@ -208,9 +208,10 @@ def contact(row, directory=True, label_names=None):
 
 def message(row,names,talker,file,table,own_id,allow_unknown_source_sender=False):
     row=dict(row);sender=names.get(row.get('real_sender_id'))
-    # Offline copies can contain the protocol's empty/zero sender sentinel.
-    # Retain the record and its missing attribution explicitly. Arbitrary
-    # dangling positive IDs still fail, and the live reader remains strict.
+    # WeChat snapshots can contain the protocol's empty/zero sender sentinel
+    # (for example, system notices referencing an empty-string Name2Id row).
+    # Retain the record with explicit missing attribution while continuing to
+    # reject arbitrary dangling positive IDs absent from Name2Id.
     source_gap=not sender and allow_unknown_source_sender and (row.get('real_sender_id')==0 or row.get('real_sender_id') in names)
     if not sender and not source_gap:
         raise ValueError('Chatlog sender Name2Id identity is missing')
@@ -477,6 +478,6 @@ class Reader:
         emit(frame);return True
 
 def publish(root,snapshots,account,emit,atomic_document,load_json,own_id=None):
-    reader=Reader(root,snapshots,account,atomic_document,load_json,own_id)
+    reader=Reader(root,snapshots,account,atomic_document,load_json,own_id,allow_unknown_source_sender=True)
     try:return reader.step(emit)
     finally:reader.close()
